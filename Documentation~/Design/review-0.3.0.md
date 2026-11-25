@@ -77,3 +77,35 @@ select the template and Kionjo already knows the kind of trailer and what kind o
 - Open questions for the brainstorm: template as a ScriptableObject vs JSON; how a template binds to a new project's
   objects (named slots the user fills); genre presets (story/arrival, action, cosy, explainer, store 30 s); how much the
   Shoot tab guides the headset person through the template's performance list.
+
+## Field findings, part 2 (Kilwa trailer v03, 25 Nov 2026 afternoon)
+
+### 4. FIXED: a take that lists a child before its parent replays the child off its recorded pose
+Poses are world space and were written in take order, so a parent written after its child dragged the child by the
+parent's motion that frame (Kilwa's lantern ring slid up to 12.7 cm off the lantern while lifted; recorded offset 0.0 cm).
+Fix 1e05399: `KionjoReplayer` writes parents before children (stable sort by hierarchy depth); test
+`ChildTrackBeforeParent_ChildLandsOnItsRecordedPose`. PlayMode 23/23, EditMode 264/264.
+
+### 5. A replay fights the game's physics (fixed game-side; consider an option here)
+Replayed Rigidbodies stayed dynamic, so physics moved them between frames (Kilwa's spyglass halves sprang shut and the
+game drew its tube closed: a flicker; the lantern sagged under gravity). Kilwa makes every replayed `rb/` target
+kinematic and not interpolated for the replay. Candidate Kionjo option: "the replay owns its Rigidbodies" (default on).
+
+### 6. A game's "tracking lost" fallbacks fire in a replay (game-side, worth a line in the docs)
+With no headset, NorthStar hid the player's body every frame ("body tracking failed") and Meta's controller block left
+all ten controller models on: the render showed controllers and no body. Kilwa switches those off for replays only.
+Docs: list the game's "if X is missing" fallbacks before trusting a replay; compare one replayed frame with the headset.
+
+### 7. What a replay cannot re-render: keep the performer's own view with each take
+Simulated physics (NorthStar's rope) is not a recorded object, so the replayed hands pull at nothing. Kilwa records a
+Unity Recorder video of the Game view (his eye) into the take folder (`eye.mp4`) and cuts that piece from it.
+Candidate feature: an optional eye video per take, started and stopped with the take.
+
+### 8. Takes driven from outside (candidate for the agent commands)
+Kilwa's `KilwaTakeSession` runs a whole session from the terminal while the performer only wears the headset: stage
+the shot's beat, hold the story on it, record (take + eye video), cut, review. Kionjo's `ShootController` was enough
+to build it on. Candidate: the same verbs in Kionjo's agent commands.
+
+### 9. Smaller notes
+- Range renders: `RenderJob` renders whole takes (its own ponytail); a 48 s take at 4K60 for 3.5 s used = minutes wasted.
+- The take's frame count is the truth for the game's frame rate over Link (~36 fps); an editor-side fps reading was off by ~2x.
