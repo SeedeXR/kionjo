@@ -109,6 +109,48 @@ namespace SeedeXR.Kionjo.Tests
         }
 
         [UnityTest]
+        public IEnumerator ChildTrackBeforeParent_ChildLandsOnItsRecordedPose()
+        {
+            // A take may list a child before its parent (Kilwa's lantern ring before the lantern, 25 Nov 2026): written
+            // in take order, the parent moved after the child and dragged it off its recorded pose by that frame's motion.
+            _root = new GameObject("Replay");
+            var parent = new GameObject("Parent").transform;
+            var child = new GameObject("Child").transform;
+            parent.SetParent(_root.transform);
+            child.SetParent(parent);
+            var r = _root.AddComponent<KionjoReplayer>();
+            r.tracks.Add(new KionjoTrack { name = "Child", target = child });
+            r.tracks.Add(new KionjoTrack { name = "Parent", target = parent });
+            r.smoothingSeconds = 0f;
+            r.fps = 30f;
+            int n = 91;
+            var times = new float[n];
+            var p = new KionjoPoseSample[n];
+            var c = new KionjoPoseSample[n];
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / 90f;
+                times[i] = t;
+                p[i] = new KionjoPoseSample { active = true, position = new Vector3(0f, 1f + t, 0f), rotation = Quaternion.Euler(0f, t * 90f, 0f), scale = Vector3.one };
+                c[i] = new KionjoPoseSample { active = true, position = p[i].position + p[i].rotation * new Vector3(0.1f, 0f, 0f), rotation = p[i].rotation, scale = Vector3.one };
+            }
+            var meta = new KionjoTakeMeta
+            {
+                tracks = new List<KionjoTrackInfo> { new() { name = "Child" }, new() { name = "Parent" } },
+                events = new List<KionjoTakeEvent>(),
+            };
+            var take = KionjoTakeData.FromArrays(meta, times, new[] { c, p });
+            r.Load(take);
+            r.Play();
+            for (int k = 0; k < 6; k++)
+            {
+                yield return null;
+                var expected = KionjoReplayMath.Sample(take.Times, take.Tracks[0], k / 30f);
+                Assert.Less(Vector3.Distance(expected.position, child.position), 1e-4f, $"frame {k}");
+            }
+        }
+
+        [UnityTest]
         public IEnumerator HeadOverride_ReceivesHeadTrack()
         {
             var r = MakeReplayer(out var head, out _);

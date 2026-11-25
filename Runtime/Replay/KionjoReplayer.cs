@@ -44,6 +44,7 @@ namespace SeedeXR.Kionjo
         public int Frame { get; private set; }
 
         Transform[] _targets = Array.Empty<Transform>();
+        int[] _order = Array.Empty<int>(); // write order: parents before children
         int _headIndex = -1;
         KionjoPoseSample[] _head;
         int _nextEvent;
@@ -107,6 +108,16 @@ namespace SeedeXR.Kionjo
                     if (t.name == trackName) _targets[i] = t.target;
             }
             if (_headIndex >= 0 && headOverride != null) _targets[_headIndex] = headOverride;
+            // Write parents before their children: poses are world space, so a parent written after its child would
+            // drag the child off its recorded pose by the parent's motion that frame. Stable, so take order breaks ties.
+            var depth = new int[n];
+            _order = new int[n];
+            for (int i = 0; i < n; i++)
+            {
+                _order[i] = i;
+                for (var p = _targets[i] != null ? _targets[i].parent : null; p != null; p = p.parent) depth[i]++;
+            }
+            Array.Sort(_order, (a, b) => depth[a] != depth[b] ? depth[a].CompareTo(depth[b]) : a.CompareTo(b));
             _head = _headIndex >= 0
                 ? KionjoReplayMath.Stabilize(Take.Times, Take.Tracks[_headIndex], smoothingSeconds, rollLock)
                 : null;
@@ -141,7 +152,7 @@ namespace SeedeXR.Kionjo
 
         void Apply()
         {
-            for (int i = 0; i < _targets.Length; i++)
+            foreach (int i in _order)
             {
                 if (_targets[i] == null) continue;
                 if (i == _headIndex)
