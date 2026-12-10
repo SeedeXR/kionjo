@@ -109,3 +109,37 @@ to build it on. Candidate: the same verbs in Kionjo's agent commands.
 ### 9. Smaller notes
 - Range renders: `RenderJob` renders whole takes (its own ponytail); a 48 s take at 4K60 for 3.5 s used = minutes wasted.
 - The take's frame count is the truth for the game's frame rate over Link (~36 fps); an editor-side fps reading was off by ~2x.
+
+## Field findings, part 3 (Baraza VR Trailer 2, 27 Nov - 10 Dec 2026)
+The method that came out of it is in `Documentation~/TrailerPlaybook.md`. Tool-level findings, each a candidate:
+
+### 10. Live performers give a new performance in every render
+AI animals, NPC glances and random-driven effects differed between the 720p preview and the 4K render of the same shot
+(the giraffe walked another way; the Judge's glance put a shadow on his face). Baraza scripted them for the final pass
+with a project `walk` verb (positions solved from the preview frames). Candidate: record live performers as tracks in a
+take ("freeze this performance") so a re-render at another preset is the same performance.
+
+### 11. A wrong `selectedTake` silently renders the newest take
+A misspelled take name fell back to the newest take with no warning. Candidate: fail the job, or log the fallback.
+
+### 12. Shot type set wrong survives into the job
+A shot authored as Live Camera that was really a Performance rendered without its take until the type was fixed in
+both the JSON and the asset. Candidate: warn when a Performance-only setting (selectedTake) sits on a Live Camera shot.
+
+### 13. Renders are named per take, not per shot
+`renders/<shot>/<shot>_takeNN_<preset>.mp4`: a cut script that expects `<shot>_<preset>.mp4` picks up nothing.
+Worth a line in the docs and in the agent guide.
+
+### 14. Frame pinning belongs in the cut
+60 fps sources rounded shot lengths differently from the 30 fps preview, so cards slid 2-3 frames off the music. The
+Baraza cut pins every shot to the approved draft's frame counts and pads looped stills. Candidate for Kionjo's cut:
+"pin to draft" (re-time a new preset to an approved draft's frame list).
+
+### 15. Camera parented to a moving animal = treadmill legs
+`rel=` on a walking animal made its legs slide. Frame at the walk target instead (`atr=`). Worth a line in Techniques.
+
+### 16. Trailer templates: second worked example
+Baraza's d26n skeleton (ghost hook, world, opening card, why-here, charges, walk, question, spoken answer, index
+cards on one bar, verdict cliffhanger, withering 3D title, COMING SOON) is the "story/drama, one strong loop" family
+for the templates idea above; its storyboard is Baraza `Design/Trailer2/kionjo-storyboard.json` and the cut is
+`Design/Trailer2/tools/cut.py --d26`.

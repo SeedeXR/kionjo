@@ -3,7 +3,7 @@
 All notable changes to Kionjo are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.3.0] - Unreleased (branch time-remap)
+## [0.3.0] - 2026-12-10
 
 ### Added
 
@@ -16,6 +16,13 @@ All notable changes to Kionjo are documented here. The format follows
   Flash In (a flash from white, the glue between bullet-time angles).
 - Documentation~/Techniques.md: recipes for bullet time, speed ramps, whip pans, crash zooms, flash frames, aspect per
   world and the climax burst, with numbers measured from real trailers.
+- Documentation~/TrailerPlaybook.md: the whole-trailer method (verbal pitch template, skeleton, sound, captions and
+  the vertical, delivery under a size limit, checklist), written after Baraza VR Trailer 2.
+
+### Fixed
+
+- The replayer writes parents before children: a take that listed a child before its parent replayed the child off
+  its recorded pose, dragged by the parent's motion.
 
 ### Known
 

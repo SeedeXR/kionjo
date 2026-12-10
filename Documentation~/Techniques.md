@@ -2,7 +2,8 @@
 
 Recipes for the shots that make a trailer feel like cinema, with numbers measured from real trailers (Nov 2026: The
 Matrix, Kung Fu Hustle and Everything Everywhere All at Once trailers, cut detection with ffmpeg, plus the makers' own
-talks transcribed). Borrow the technique, never the shot, the music or the characters.
+talks transcribed). Borrow the technique, never the shot, the music or the characters. For the whole trailer (pitch,
+skeleton, sound, vertical, delivery) see `TrailerPlaybook.md`.
 
 ## The two tools
 

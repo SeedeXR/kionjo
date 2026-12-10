@@ -5,6 +5,9 @@ helps, it uses the same verbs a person uses in the window, through the Unity CLI
 `com.unity.pipeline` package (0.9 or newer). Without that package these commands are simply not
 compiled; everything else works.
 
+Making a whole trailer? Read `TrailerPlaybook.md` first (pitch formula, skeleton, sound, vertical, delivery, traps),
+then `Techniques.md` for the shot recipes.
+
 ## Commands
 
 Every command takes `--project-path "<your project>"` (pass it always: with two editors open the
