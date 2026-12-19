@@ -20,6 +20,8 @@ namespace SeedeXR.Kionjo.EditorTools
         public string OutputSrt { get; private set; }
         /// <summary>FCP7 XML timeline beside the MP4, for Premiere Pro or DaVinci Resolve.</summary>
         public string OutputXml { get; private set; }
+        /// <summary>The picture track as JSON beside the XML, for the Resolve bridge (TimelineSidecar).</summary>
+        public string OutputSidecar { get; private set; }
         public string Folder => _folder;
 
         public CutJob(CutPlan plan, string cutFolder, string ffmpegExe, string title = null)
@@ -76,6 +78,8 @@ namespace SeedeXR.Kionjo.EditorTools
             OutputSrt = _plan.Subtitles.Count > 0 ? Path.Combine(_folder, CutCommandBuilder.Subs) : null;
             OutputXml = Path.ChangeExtension(OutputMp4, ".xml");
             File.WriteAllText(OutputXml, Fcp7XmlWriter.Write(_plan, Path.GetFileNameWithoutExtension(OutputName), _folder), new UTF8Encoding(false));
+            OutputSidecar = Path.ChangeExtension(OutputMp4, ".timeline.json");
+            File.WriteAllText(OutputSidecar, TimelineSidecar.From(_plan, Path.GetFileName(_folder), _folder).ToJson(), new UTF8Encoding(false));
             Progress = 1f;
             Status = $"Done: {OutputName}";
             AddLog(Status);

@@ -42,6 +42,17 @@ namespace SeedeXR.Kionjo.Tests
             Assert.AreEqual("405", clip.Element("end").Value);
         }
 
+        // Measured on DaVinci Resolve 21.1.2 (2026-12-20): on import Resolve reads a clipitem's in and out at the
+        // SEQUENCE rate, whatever rate the clip declares. Declaring a 36 fps headset clip's own rate moved a 10 s
+        // in point to 12 s. Keep every clipitem at the sequence rate.
+        [Test]
+        public void InOut_CountAtSequenceRate_ResolveReadsThemSo()
+        {
+            var doc = XDocument.Parse(Fcp7XmlWriter.Write(Plan(), "T", "D:/cut/draft01"));
+            var clip = doc.Descendants("video").Elements("track").Elements("clipitem").ElementAt(1);
+            Assert.AreEqual("30", clip.Element("rate").Element("timebase").Value);
+        }
+
         [Test]
         public void Card_References_SegFile()
         {

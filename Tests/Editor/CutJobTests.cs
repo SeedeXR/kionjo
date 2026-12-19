@@ -2,6 +2,7 @@ using System.IO;
 using System.Threading;
 using NUnit.Framework;
 using SeedeXR.Kionjo.EditorTools;
+using UnityEngine;
 
 namespace SeedeXR.Kionjo.Tests
 {
@@ -51,6 +52,8 @@ namespace SeedeXR.Kionjo.Tests
             Assert.AreEqual(2.5f, new FfprobeMediaProbe().DurationSeconds(job.OutputMp4), 0.15f);
             Assert.AreEqual(SrtWriter.Write(plan.Subtitles), File.ReadAllText(job.OutputSrt));
             Assert.IsTrue(File.Exists(Path.Combine(_dir, "commands.txt")));
+            Assert.IsTrue(File.Exists(job.OutputSidecar), job.OutputSidecar);
+            Assert.AreEqual(plan.Segments.Count, JsonUtility.FromJson<TimelineSidecar>(File.ReadAllText(job.OutputSidecar)).segments.Count);
             Assert.AreEqual(1f, job.Progress, 1e-4);
         }
 
