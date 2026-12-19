@@ -73,6 +73,8 @@ class FakeTimeline:
     def GetSelectedClips(self): return list(self.selected)
 
     def Export(self, path, kind, sub=None):
+        if not os.path.isabs(path):
+            return False
         Path(path).write_text("otio", encoding="utf-8")
         self.exported.append(path)
         return True
@@ -135,7 +137,9 @@ class ReadTimelineTests(unittest.TestCase):
 
     def test_markers_split_person_from_kionjo_and_map_to_film(self):
         markers = tag("03_S02")
-        markers[15] = {"color": "Blue", "name": "", "note": "hold longer", "duration": 1, "customData": ""}
+        # Clip marker ids count timeline frames from the start of the source media (measured on Resolve 21.1.2):
+        # this clip shows source 10.0-12.0 s, so 0.5 s into it is id 315.
+        markers[315] = {"color": "Blue", "name": "", "note": "hold longer", "duration": 1, "customData": ""}
         item = FakeItem(60, 120, 360, 432, FakeMediaPoolItem("D:/T/eye.mp4", 36.0), markers=markers)
         tl = FakeTimeline(video=[[item]], markers={90: {"color": "Red", "name": "pace", "note": "", "duration": 30,
                                                        "customData": ""}}, selected=[item])
@@ -153,14 +157,15 @@ class ReadTimelineTests(unittest.TestCase):
         self.assertEqual([item.uid], edit["selection"])
 
 
-def pushed_timeline(tags=True, **changes):
+def pushed_timeline(tags=True, sidecar=None, **changes):
     """The items a push of SIDECAR makes (tagged, or as Resolve imports them when tags=False), with per-label
     changes: label -> dict of FakeItem kwargs."""
     items = []
-    for seg in SIDECAR["segments"]:
+    for seg in (sidecar or SIDECAR)["segments"]:
         fps = 36.0 if "eye" in seg["source"] else 30.0
-        kw = dict(start=round(seg["filmStart"] * 30), end=round((seg["filmStart"] + seg["duration"]) * 30),
-                  src_start=round(seg["sourceIn"] * fps), src_end=round((seg["sourceIn"] + seg["duration"]) * fps),
+        start, end = round(seg["filmStart"] * 30), round((seg["filmStart"] + seg["duration"]) * 30)
+        src_in = round(round(seg["sourceIn"] * 30) / 30 * fps)  # the XML rounds to sequence frames
+        kw = dict(start=start, end=end, src_start=src_in, src_end=src_in + round((end - start) / 30 * fps),
                   mpi=FakeMediaPoolItem(seg["source"], fps), markers=tag(seg["label"]) if tags else None)
         kw.update(changes.get(seg["label"], {}))
         if kw.pop("drop", False):
@@ -177,7 +182,7 @@ class DiffTests(unittest.TestCase):
         items = pushed_timeline(**{
             # trimmed: the 36 fps take now starts at 11.0 s and ends at 12.5 s
             "03_S02": dict(src_start=396, src_end=450, start=0, end=45,
-                           markers={**tag("03_S02"), 9: {"color": "Blue", "name": "", "note": "hold longer",
+                           markers={**tag("03_S02"), 339: {"color": "Blue", "name": "", "note": "hold longer",
                                                           "duration": 1, "customData": ""}}),
             "01_C01": dict(start=45, end=105),            # moved after it
             "02_S01": dict(start=105, end=165, enabled=False),
@@ -227,7 +232,7 @@ class FakeFolder:
 
 class FakeMediaPool:
     def __init__(self, project):
-        self.project, self.root, self.current = project, FakeFolder("Master"), None
+        self.project, self.root, self.current, self.imported = project, FakeFolder("Master"), None, []
 
     def GetRootFolder(self): return self.root
 
@@ -241,8 +246,12 @@ class FakeMediaPool:
         return True
 
     def ImportTimelineFromFile(self, path, options=None):
-        """Like Resolve: one item per XML clip, named after its file, no markers."""
-        tl = FakeTimeline(name=options["timelineName"], video=[pushed_timeline(tags=False)])
+        """Like Resolve: one item per XML clip, named after its file, no markers. Needs an absolute path."""
+        self.imported.append(path)
+        if not os.path.isabs(path):
+            return None
+        sidecar = json.loads(Path(path[:-len(".xml")] + ".timeline.json").read_text(encoding="utf-8"))
+        tl = FakeTimeline(name=options["timelineName"], video=[pushed_timeline(tags=False, sidecar=sidecar)])
         tl.folder = self.current
         self.project.timelines.append(tl)
         return tl
@@ -293,10 +302,10 @@ class FakeResolve:
     def GetProjectManager(self): return self.pm
 
 
-def draft_folder(root):
-    draft = Path(root) / "Kionjo" / "cut" / "draft22"
+def draft_folder(root, sidecar=None, name="draft22"):
+    draft = Path(root) / "Kionjo" / "cut" / name
     draft.mkdir(parents=True)
-    (draft / "Trailer_draft22.timeline.json").write_text(json.dumps(SIDECAR), encoding="utf-8")
+    (draft / "Trailer_draft22.timeline.json").write_text(json.dumps(sidecar or SIDECAR), encoding="utf-8")
     (draft / "Trailer_draft22.xml").write_text("<xmeml/>", encoding="utf-8")
     return draft
 
@@ -310,7 +319,7 @@ class TimelineNameTests(unittest.TestCase):
 class PushPullTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.draft = draft_folder(self.tmp.name)
+        self.draft = draft_folder(Path(self.tmp.name).resolve())  # Windows temp may be an 8.3 short path
         self.kionjo = self.draft.parent.parent
 
     def tearDown(self):
@@ -380,6 +389,57 @@ class PushPullTests(unittest.TestCase):
         self.assertEqual("cut", out["timeline"])
         self.assertEqual(["faster"], [m["note"] for m in out["markers"]])
         self.assertEqual(["03_S02"], [c["label"] for c in out["selection"]])
+
+    # ---- fixes after the final review
+
+    def test_untouched_push_with_unaligned_in_point_has_no_trim(self):
+        sidecar = json.loads(json.dumps(SIDECAR))
+        sidecar["segments"][2]["sourceIn"] = 12.43  # storyboard in points are not on any frame grid
+        draft = draft_folder(self.tmp.name + "/b", sidecar)
+        resolve = FakeResolve(FakeProject("Untitled Project"))
+        kr.push(resolve, draft)
+        edit, lines, _ = kr.pull(resolve, draft.parent.parent)
+        self.assertEqual([], lines)
+
+    def test_relative_paths_reach_resolve_absolute(self):
+        resolve = FakeResolve(FakeProject("Untitled Project"))
+        cwd = os.getcwd()
+        os.chdir(self.tmp.name)
+        try:
+            kr.push(resolve, Path("Kionjo/cut/draft22"))
+            edit, lines, path = kr.pull(resolve, Path("Kionjo"))
+        finally:
+            os.chdir(cwd)
+        self.assertTrue(os.path.isabs(resolve.pm.GetCurrentProject().pool.imported[0]))
+        self.assertEqual([], edit["warnings"], "the OTIO export got an absolute path")
+        self.assertTrue((self.kionjo / "cut" / "resolve-ledger.json").exists())
+
+    def test_refused_tag_marker_counts_as_untagged(self):
+        resolve = FakeResolve(FakeProject("Untitled Project"))
+        original = FakeItem.AddMarker
+        FakeItem.AddMarker = lambda self, *a: False if self.name == "eye.mp4" else original(self, *a)
+        try:
+            entry = kr.push(resolve, self.draft)
+        finally:
+            FakeItem.AddMarker = original
+        self.assertEqual(["eye.mp4"], entry["untagged"])
+
+    def test_pull_baseline_prefers_the_same_timeline(self):
+        resolve = FakeResolve(FakeProject("Untitled Project"))
+        kr.push(resolve, self.draft)                     # K d22a, from SIDECAR
+        sidecar = json.loads(json.dumps(SIDECAR))
+        sidecar["segments"][1]["sourceIn"] = 3.0         # the draft is cut again under the same number
+        (self.draft / "Trailer_draft22.timeline.json").write_text(json.dumps(sidecar), encoding="utf-8")
+        kr.push(resolve, self.draft)                     # K d22b
+        edit, lines, _ = kr.pull(resolve, self.kionjo, timeline="K d22a")
+        self.assertEqual([], lines, "K d22a is compared with its own push, not the newer one")
+
+    def test_dragged_in_part_of_the_same_take_counts_as_that_shot(self):
+        # The person deletes 03_S02 and drags a later moment of the same take into its place.
+        items = pushed_timeline(**{"03_S02": dict(drop=True)})
+        items.insert(2, FakeItem(120, 180, 432, 504, FakeMediaPoolItem("D:\\T\\eye.mp4", 36.0)))
+        lines = kr.diff(SIDECAR, kr.read_timeline(FakeTimeline(video=[items])))
+        self.assertEqual(["trimmed: 03_S02 in 10.00 -> 12.00 s, out 12.00 -> 14.00 s"], lines)
 
 
 if __name__ == "__main__":

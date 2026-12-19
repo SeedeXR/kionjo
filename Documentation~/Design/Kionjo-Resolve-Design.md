@@ -173,6 +173,9 @@ edit file to a hand-made storyboard asset comes in phase 2.
   found through `RESOLVE_SCRIPT_API`/`RESOLVE_SCRIPT_LIB`; the source rate is the media pool item's `FPS`
   property; `GetSourceStartFrame`/`GetSourceEndFrame` count in the source's own frames (end exclusive);
   an imported XML timeline starts at frame 0; OTIO export and clip markers with `customData` work.
-- Whether a subtitle track can be imported by script; skip subtitles if not.
+- Settled in the final review (live, 2026-12-20): timeline marker ids count from the timeline start; clip marker ids
+  count timeline-rate frames from the start of the source media; `AddMarker` refuses an empty name. Trims are diffed
+  against the frames Resolve holds right after the push (the XML rounds in points to sequence frames).
+- Whether a subtitle track can be imported by script; skip subtitles if not. (Phase 1 skips them.)
 - Fingerprint contents and the ledger's location.
 - The exact `edit.json` field names, documented in `AgentGuide.md`.

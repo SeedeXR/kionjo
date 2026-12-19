@@ -280,5 +280,9 @@ music and voice stay with the Cut.
 Working with it (mode b, the storyboard is the master): push one timeline per idea; the person edits one, or
 duplicates it and edits the copy; pull it, apply the diff to wherever the storyboard comes from (a generator script
 or the asset), cut a new draft and push it next to theirs. To leave a note yourself, add a marker with a non-empty
-name (Resolve refuses an empty one). Resolve reads an imported XML's in and out at the sequence rate; the Cut writes
+name (Resolve refuses an empty one). Marker frame ids (measured on Resolve 21.1.2): a timeline marker counts frames
+from the timeline's start; a clip marker counts timeline-rate frames from the start of the clip's source media, so
+0.5 s into a clip whose in point is 10 s is id 315 at 30 fps. Kionjo's tag markers sit at the media's first frame,
+usually out of sight in the clip's trimmed head. A clip the person drags in from the same file, overlapping a shot
+they removed, is read as that shot. Resolve reads an imported XML's in and out at the sequence rate; the Cut writes
 them that way, so never "fix" a 36 fps clip's frames in the XML.

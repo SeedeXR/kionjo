@@ -55,9 +55,12 @@ def _fps(value):
 
 
 def _marker_film_seconds(frame, fps, clip=None):
-    """Film seconds of a marker. Timeline markers count frames from the timeline start; clip markers count timeline
-    frames from the clip's left edge. One place to correct if Resolve proves otherwise (verify live)."""
-    return (clip["filmStart"] if clip else 0.0) + frame / fps
+    """Film seconds of a marker. Measured on Resolve 21.1.2: timeline marker ids count frames from the timeline's
+    start; clip marker ids count timeline-rate frames from the start of the clip's source media (they span the whole
+    file), so the clip's in point comes off."""
+    if clip is None:
+        return frame / fps
+    return clip["filmStart"] + frame / fps - (clip["inSeconds"] or 0.0)
 
 
 def _read_item(item, track, index, start_frame, fps):
@@ -148,17 +151,40 @@ def _lcs(a, b):
     return out
 
 
-def diff(sidecar, edit):
-    """Plain lines describing how the picture track differs from the pushed plan. Audio is never diffed."""
+def _same_file(a, b):
+    return bool(a and b) and os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+
+
+def _labels(video, segments, by_label):
+    """Each video clip's shot label: its tag, else (a clip the person dragged in) the one pushed segment it replaces,
+    matched by the same source file and overlapping film time."""
+    labels = {c["uid"]: c["tag"]["label"] for c in video if c["tag"] and c["tag"].get("label") in by_label}
+    missing = [s for s in segments if s["label"] not in labels.values()]
+    for c in video:
+        if c["uid"] in labels or c["kind"] != "media":
+            continue
+        fits = [s for s in missing if _same_file(s["source"], c["source"])
+                and c["filmStart"] < s["filmStart"] + s["duration"] and s["filmStart"] < c["filmEnd"]]
+        if len(fits) == 1:
+            labels[c["uid"]] = fits[0]["label"]
+            missing.remove(fits[0])
+    return labels
+
+
+def diff(sidecar, edit, pushed_frames=None):
+    """Plain lines describing how the picture track differs from the pushed plan. Audio is never diffed.
+    pushed_frames (label -> [sourceIn, sourceOut] as Resolve read them right after the push) makes trims exact; without
+    it the plan's seconds are compared with half a source frame of slack."""
     segments = sorted(sidecar["segments"], key=lambda s: s["filmStart"])
     pushed = [s["label"] for s in segments]
     by_label = {s["label"]: s for s in segments}
     video = [c for c in edit["clips"] if c["track"] == "video"]
-    tagged = [c for c in video if c["tag"] and c["tag"].get("label") in by_label]
+    label_of = _labels(video, segments, by_label)
+    tagged = [c for c in video if c["uid"] in label_of]
 
     first, counts = {}, {}
     for c in tagged:
-        label = c["tag"]["label"]
+        label = label_of[c["uid"]]
         counts[label] = counts.get(label, 0) + 1
         first.setdefault(label, c)
     current = list(first)  # film order, first occurrence of each label
@@ -172,13 +198,19 @@ def diff(sidecar, edit):
         c, s = first[label], by_label[label]
         if c["inSeconds"] is None:
             continue
-        old_in, old_out = s["sourceIn"], s["sourceIn"] + s["duration"]
-        half_frame = 0.5 / (c["sourceFps"] or edit["fps"])
-        if abs(c["inSeconds"] - old_in) > half_frame or abs(c["outSeconds"] - old_out) > half_frame:
+        frames = (pushed_frames or {}).get(label)
+        if frames:
+            old_in, old_out = frames[0] / c["sourceFps"], frames[1] / c["sourceFps"]
+            changed = [c["sourceIn"], c["sourceOut"]] != list(frames)
+        else:
+            old_in, old_out = s["sourceIn"], s["sourceIn"] + s["duration"]
+            half_frame = 0.5 / (c["sourceFps"] or edit["fps"])
+            changed = abs(c["inSeconds"] - old_in) > half_frame or abs(c["outSeconds"] - old_out) > half_frame
+        if changed:
             trimmed.append(f"trimmed: {label} in {old_in:.2f} -> {c['inSeconds']:.2f} s, "
                            f"out {old_out:.2f} -> {c['outSeconds']:.2f} s")
     for c in video:
-        if c["kind"] == "media" and not (c["tag"] and c["tag"].get("label") in by_label):
+        if c["kind"] == "media" and c["uid"] not in label_of:
             added.append(f"added: {c['name']} {c['inSeconds']:.2f}-{c['outSeconds']:.2f} s at {c['filmStart']:.1f} s")
     removed = [f"removed: {label}" for label in pushed if label not in first]
     disabled = [f"disabled: {label}" for label in current if not first[label]["enabled"]]
@@ -268,7 +300,7 @@ def _open_project(resolve, name, switch):
 
 def push(resolve, draft_dir, idea="", switch=False):
     """Lay out a Kionjo draft as a new tagged timeline; record it in the ledger. Returns the ledger entry."""
-    draft_dir = Path(draft_dir)
+    draft_dir = Path(draft_dir).resolve()  # Resolve is another process: it needs absolute paths
     sidecars = sorted(draft_dir.glob("*.timeline.json"))
     if len(sidecars) != 1:
         raise BridgeError(f"{draft_dir} needs exactly one .timeline.json (found {len(sidecars)}); cut it again with Kionjo.")
@@ -296,16 +328,20 @@ def push(resolve, draft_dir, idea="", switch=False):
     else:  # match by position on the film, one frame of slack
         pairs = [(i, s) for i in items for s in segments
                  if abs(round(s["filmStart"] * fps) - (i.GetStart() - start)) <= 1]
-    for item, seg in pairs:
-        item.AddMarker(0, TAG_COLOR, TAG_NAME, "", 1, make_tag(seg.get("shotId"), seg["label"], draft))
-    tagged = {id(i) for i, _ in pairs}
+    tagged = {id(item) for item, seg in pairs
+              if item.AddMarker(0, TAG_COLOR, TAG_NAME, "", 1, make_tag(seg.get("shotId"), seg["label"], draft))}
 
+    as_read = read_timeline(timeline)
     entry = {"project": project.GetName(), "timeline": name, "uid": timeline.GetUniqueId(), "draft": draft,
-             "pushedAt": _now(), "fingerprint": fingerprint(read_timeline(timeline)),
+             "pushedAt": _now(), "fingerprint": fingerprint(as_read),
              "untagged": [i.GetName() for i in items if id(i) not in tagged]}
+    # The frames Resolve holds right after the push: the XML rounds in points to sequence frames, so the plan's own
+    # seconds are not what the person starts from. Trims are diffed against these.
+    frames = {c["tag"]["label"]: [c["sourceIn"], c["sourceOut"]]
+              for c in as_read["clips"] if c["track"] == "video" and c["tag"] and c["sourceIn"] is not None}
     kionjo_dir = draft_dir.parent.parent
     ledger = _read_ledger(kionjo_dir)
-    ledger.append(dict(entry, sidecar=sidecar))
+    ledger.append(dict(entry, sidecar=sidecar, frames=frames))
     _ledger_path(kionjo_dir).parent.mkdir(parents=True, exist_ok=True)
     _ledger_path(kionjo_dir).write_text(json.dumps(ledger, indent=1), encoding="utf-8")
     return entry
@@ -329,6 +365,7 @@ def _find_timeline(resolve, name):
 def pull(resolve, kionjo_dir, timeline=None):
     """Read a timeline (by name, else the current one) into an edit file, export OTIO beside it, and diff it
     against the plan Kionjo pushed. Returns (edit, diff lines, edit file path)."""
+    kionjo_dir = Path(kionjo_dir).resolve()
     project, tl = _find_timeline(resolve, timeline)
     edit = read_timeline(tl)
     edit.update(project=project.GetName(), pulledAt=_now(), warnings=[])
@@ -343,10 +380,13 @@ def pull(resolve, kionjo_dir, timeline=None):
     drafts = Counter(c["tag"]["draft"] for c in edit["clips"] if c["tag"] and c["tag"].get("draft"))
     if drafts:
         draft = drafts.most_common(1)[0][0]
-        entries = [e for e in _read_ledger(kionjo_dir) if e.get("draft") == draft]
+        ledger = _read_ledger(kionjo_dir)
+        # The push that made this very timeline, else the newest push of the draft its clips came from.
+        entries = [e for e in ledger if e.get("uid") == edit["uid"]] or [e for e in ledger if e.get("draft") == draft]
         if entries:
-            edit["baseline"] = {"draft": draft, "timeline": entries[-1]["timeline"], "pushedAt": entries[-1]["pushedAt"]}
-            lines = diff(entries[-1]["sidecar"], edit)
+            base = entries[-1]
+            edit["baseline"] = {"draft": base["draft"], "timeline": base["timeline"], "pushedAt": base["pushedAt"]}
+            lines = diff(base["sidecar"], edit, base.get("frames"))
         else:
             edit["warnings"].append(f"No push of {draft} in this Kionjo folder's ledger; no diff.")
     edit["diff"] = lines
