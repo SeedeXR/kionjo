@@ -1,6 +1,6 @@
 # Kionjo Resolve bridge: design
 
-Status: draft for the maintainer's approval, 2026-12-20. Builds on the Cut (`Editor/Cut`), which already
+Status: approved by the maintainer 2026-12-20; corrected the same day after a live spike (4, 6.3, 9). Builds on the Cut (`Editor/Cut`), which already
 writes a Final Cut 7 XML of every draft.
 
 ## 1. Intent and why
@@ -46,8 +46,11 @@ undistorted.
 - Resolve must be running; the API sees the current project and its timelines.
 - Frames are absolute and include the timeline start timecode (usually 01:00:00:00); read it with
   `GetStartFrame()`. Each source keeps its own rate: headset captures are 36 fps, renders 30 fps.
-- Known bug to fix first: `Editor/Cut/Fcp7XmlWriter.cs` writes the timeline rate on every clip and counts
-  in and out at that rate (lines 26 and 48), so 36 fps clips import at the wrong frames.
+- Measured on Resolve 21.1.2 (spike, 2026-12-20): Resolve reads an FCP7 clipitem's in and out at the
+  sequence rate, whatever rate the clip declares. Kionjo's writer already counts them that way, and a 36 fps
+  headset clip with a 10.0 s in point lands on source frame 360 exactly. A per-clip rate would shift it to
+  12.0 s. The writer stays as it is; a regression test pins it. (Resolve's own XML exports do count in the
+  clip's rate, which is what Kilwa's reader handles.)
 - Windows first; nothing may break macOS or Linux. Python is already an optional Kionjo tool language
   (`Tools~/kionjo_words.py`).
 
@@ -87,8 +90,9 @@ so mode a is a later switch, not a rewrite.
 
 ### 6.3 Shot identity
 
-Every clip `push` places carries its shot: the clip name is the plan label (`01_S03`, as the XML writes
-today) and a clip marker's `customData` holds `kionjo:shot=<shot id>`. `pull` reads the tag first; a clip
+Every clip `push` places carries its shot in a clip marker whose `customData` holds
+`kionjo:shot=<shot id>;label=<label>;draft=<draft>`. Clip names cannot carry it: the import names timeline
+items after their files, and the API has no call to rename one (measured). `pull` reads the tag first; a clip
 without one (dragged in by the person) is matched by source file and overlap with a pushed clip, and if
 none fits it is reported as **new** with its source, in and out.
 
@@ -141,9 +145,9 @@ edit file to a hand-made storyboard asset comes in phase 2.
 
 ## 7. Phases
 
-1. The rate fix in `Fcp7XmlWriter` (per-clip rate from the source), the `timeline.json` sidecar, and
-   `kionjo_resolve.py` with push, pull and notes. Python tests against a fake Resolve object; the C# rate
-   fix tested in EditMode. Acceptance: a fresh draft of Kilwa's progress trailer (cut from the current
+1. A regression test pinning the XML's in and out at the sequence rate, the `timeline.json` sidecar, and
+   `kionjo_resolve.py` with push, pull and notes. Python tests against a fake Resolve object; the C# parts
+   tested in EditMode. Acceptance: a fresh draft of Kilwa's progress trailer (cut from the current
    storyboard; the hand-patched draft21w has no sidecar) is pushed; the person trims the hand sweep and
    moves two shots; `pull` reports both, the 36 fps trim correct to one frame, with their markers.
 2. Editing existing timelines through the API (duplicate, then change the copy, 6.2); `kionjo apply-edit`
@@ -153,8 +157,8 @@ edit file to a hand-made storyboard asset comes in phase 2.
 ## 8. Calls made in design (for review)
 
 - Resolve is optional; no Kionjo feature requires it.
-- Push reuses the existing XML writer instead of building timelines clip by clip through the API; one code
-  path, and the files fallback stays tested.
+- Push reuses the existing XML writer, unchanged, instead of building timelines clip by clip through the API;
+  one code path, and the files fallback stays tested.
 - Single-writer by fingerprint, not by naming rules the person must follow.
 - Shot identity by clip marker `customData` plus the clip name, with a source-and-overlap fallback.
 - Pull writes files under `Kionjo/cut/from-resolve/`, the folder Kilwa's reader already uses.
@@ -165,10 +169,10 @@ edit file to a hand-made storyboard asset comes in phase 2.
 
 ## 9. Left to the builder
 
-- Whether external scripting needs Resolve's "External scripting using: Local" preference on 21.1.2, and how
-  the CLI finds the scripting module (spike first).
-- Whether `ImportTimelineFromFile` keeps the XML clip names, and whether a subtitle track can be imported by
-  script; fall back to setting names with `SetName` and skipping subtitles.
-- Where the source rate comes from (take.json, ffprobe, or Resolve's clip property).
+- Settled by the spike: an outside Python 3.12 connects with no preference change; the scripting module is
+  found through `RESOLVE_SCRIPT_API`/`RESOLVE_SCRIPT_LIB`; the source rate is the media pool item's `FPS`
+  property; `GetSourceStartFrame`/`GetSourceEndFrame` count in the source's own frames (end exclusive);
+  an imported XML timeline starts at frame 0; OTIO export and clip markers with `customData` work.
+- Whether a subtitle track can be imported by script; skip subtitles if not.
 - Fingerprint contents and the ledger's location.
 - The exact `edit.json` field names, documented in `AgentGuide.md`.
