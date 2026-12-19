@@ -242,3 +242,43 @@ replaced.
 - Take pending captures when the lock is free and memory allows; fill gaps in briefs.
 - Delete only what you created yourself, once it has been used.
 
+
+## Resolve bridge
+
+The person edits a draft by hand in DaVinci Resolve Studio (pace, order, the exact moment of a take) and you read
+the edit back instead of guessing from words. Resolve must be running. Commands, from the project root:
+
+```
+python -I "<kionjo package>/Tools~/kionjo_resolve.py" push Kionjo/cut/draft22 --idea "pace by place"
+python -I "<kionjo package>/Tools~/kionjo_resolve.py" pull [--timeline "K d22a pace by place"]
+python -I "<kionjo package>/Tools~/kionjo_resolve.py" notes
+```
+
+- `push` needs a draft the Cut made (its XML and `<draft>.timeline.json`). It opens the Resolve project named after
+  the storyboard's base name, importing into a `Kionjo/<draft>` bin, and creates a new timeline `K <dNN><letter> <idea>`.
+  If the person has another project open it refuses; rerun with `--switch` only after they have saved. It never
+  changes a timeline that exists. Each clip gets a Cream marker named `kionjo` whose custom data is
+  `kionjo:shot=<id>;label=<label>;draft=<draft>`; leave those markers alone. The push is recorded in
+  `Kionjo/cut/resolve-ledger.json` with a copy of the timeline.json.
+- `pull` reads the named timeline (else the current one) into
+  `Kionjo/cut/from-resolve/<timeline>-<yyyymmdd-hhmm>.edit.json`, exports the same timeline as `.otio` beside it
+  (transitions and speed changes the API cannot see), and prints the diff against the last push of the draft its
+  clips are tagged with. A timeline with no tagged clips gets a listing and no diff.
+- `notes` prints the person's markers and the clips they have selected: when they say "this one", read it here.
+
+`edit.json`: `timeline`, `uid`, `project`, `pulledAt`, `fps`, `startFrame`, `baseline`, `diff`, `warnings`,
+`selection` (clip uids), `clips` and `markers`. Each clip: `uid`, `track` (video or audio), `trackIndex`, `kind`
+(media, or title for anything without a media pool clip), `name`, `source` (file path), `sourceFps`, `sourceIn` and
+`sourceOut` (frames of the source, end exclusive), `inSeconds`, `outSeconds`, `filmStart`, `filmEnd` (seconds from
+the timeline start), `enabled`, `color`, `tag` (`shot`, `label`, `draft`, or null). Each marker (the person's only):
+`at`, `duration` (seconds), `color`, `name`, `note`, `clipUid`, `shot`, `label` (the clip under it).
+
+Diff lines: `moved`, `trimmed` (old and new in and out of the source, seconds), `added` (an untagged clip the person
+brought in), `removed`, `disabled`, `twice` (a shot used more than once), `note`. Audio is listed, never diffed:
+music and voice stay with the Cut.
+
+Working with it (mode b, the storyboard is the master): push one timeline per idea; the person edits one, or
+duplicates it and edits the copy; pull it, apply the diff to wherever the storyboard comes from (a generator script
+or the asset), cut a new draft and push it next to theirs. To leave a note yourself, add a marker with a non-empty
+name (Resolve refuses an empty one). Resolve reads an imported XML's in and out at the sequence rate; the Cut writes
+them that way, so never "fix" a 36 fps clip's frames in the XML.

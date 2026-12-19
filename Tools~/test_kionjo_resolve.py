@@ -153,14 +153,15 @@ class ReadTimelineTests(unittest.TestCase):
         self.assertEqual([item.uid], edit["selection"])
 
 
-def pushed_timeline(**changes):
-    """The timeline a push of SIDECAR makes, with per-label changes: dict(label -> dict of FakeItem kwargs)."""
+def pushed_timeline(tags=True, **changes):
+    """The items a push of SIDECAR makes (tagged, or as Resolve imports them when tags=False), with per-label
+    changes: label -> dict of FakeItem kwargs."""
     items = []
     for seg in SIDECAR["segments"]:
         fps = 36.0 if "eye" in seg["source"] else 30.0
         kw = dict(start=round(seg["filmStart"] * 30), end=round((seg["filmStart"] + seg["duration"]) * 30),
                   src_start=round(seg["sourceIn"] * fps), src_end=round((seg["sourceIn"] + seg["duration"]) * fps),
-                  mpi=FakeMediaPoolItem(seg["source"], fps), markers=tag(seg["label"]))
+                  mpi=FakeMediaPoolItem(seg["source"], fps), markers=tag(seg["label"]) if tags else None)
         kw.update(changes.get(seg["label"], {}))
         if kw.pop("drop", False):
             continue
@@ -212,6 +213,173 @@ class FingerprintTests(unittest.TestCase):
         self.assertEqual(a, b)
         self.assertNotEqual(a, c)
         self.assertRegex(a, r"^[0-9a-f]{40}$")
+
+
+# ------------------------------------------------------------------------------------------------ push / pull
+
+class FakeFolder:
+    def __init__(self, name):
+        self.name, self.subs = name, []
+
+    def GetName(self): return self.name
+    def GetSubFolderList(self): return list(self.subs)
+
+
+class FakeMediaPool:
+    def __init__(self, project):
+        self.project, self.root, self.current = project, FakeFolder("Master"), None
+
+    def GetRootFolder(self): return self.root
+
+    def AddSubFolder(self, parent, name):
+        folder = FakeFolder(name)
+        parent.subs.append(folder)
+        return folder
+
+    def SetCurrentFolder(self, folder):
+        self.current = folder
+        return True
+
+    def ImportTimelineFromFile(self, path, options=None):
+        """Like Resolve: one item per XML clip, named after its file, no markers."""
+        tl = FakeTimeline(name=options["timelineName"], video=[pushed_timeline(tags=False)])
+        tl.folder = self.current
+        self.project.timelines.append(tl)
+        return tl
+
+
+class FakeProject:
+    def __init__(self, name, timelines=None):
+        self.name, self.timelines = name, list(timelines or [])
+        self.pool, self.current = FakeMediaPool(self), None
+
+    def GetName(self): return self.name
+    def GetTimelineCount(self): return len(self.timelines)
+    def GetTimelineByIndex(self, i): return self.timelines[i - 1]
+    def GetMediaPool(self): return self.pool
+    def GetCurrentTimeline(self): return self.current or (self.timelines[-1] if self.timelines else None)
+
+    def SetCurrentTimeline(self, tl):
+        self.current = tl
+        return True
+
+
+class FakeProjectManager:
+    def __init__(self, current):
+        self.projects = {current.GetName(): current}
+        self.current, self.calls = current, []
+
+    def GetCurrentProject(self): return self.current
+
+    def LoadProject(self, name):
+        self.calls.append(("load", name))
+        if name not in self.projects:
+            return None
+        self.current = self.projects[name]
+        return self.current
+
+    def CreateProject(self, name):
+        self.calls.append(("create", name))
+        self.projects[name] = self.current = FakeProject(name)
+        return self.current
+
+
+class FakeResolve:
+    EXPORT_OTIO = "otio"
+
+    def __init__(self, project):
+        self.pm = FakeProjectManager(project)
+
+    def GetProjectManager(self): return self.pm
+
+
+def draft_folder(root):
+    draft = Path(root) / "Kionjo" / "cut" / "draft22"
+    draft.mkdir(parents=True)
+    (draft / "Trailer_draft22.timeline.json").write_text(json.dumps(SIDECAR), encoding="utf-8")
+    (draft / "Trailer_draft22.xml").write_text("<xmeml/>", encoding="utf-8")
+    return draft
+
+
+class TimelineNameTests(unittest.TestCase):
+    def test_timeline_name_letters(self):
+        self.assertEqual("K d22c hand sweep", kr.timeline_name(["K d22a pace", "K d22b", "B cut"], "draft22", "hand sweep"))
+        self.assertEqual("K d21wa", kr.timeline_name([], "draft21w", ""))
+
+
+class PushPullTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.draft = draft_folder(self.tmp.name)
+        self.kionjo = self.draft.parent.parent
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_push_refuses_other_open_project(self):
+        resolve = FakeResolve(FakeProject("Client Cut", [FakeTimeline("their edit")]))
+        with self.assertRaises(kr.BridgeError) as err:
+            kr.push(resolve, self.draft)
+        self.assertIn("Client Cut", str(err.exception))
+        self.assertIn("Trailer", str(err.exception))
+        self.assertEqual([], resolve.pm.calls, "never switches away from the person's project")
+
+    def test_push_switch_creates_project(self):
+        resolve = FakeResolve(FakeProject("Client Cut", [FakeTimeline("their edit")]))
+        kr.push(resolve, self.draft, switch=True)
+        self.assertEqual("Trailer", resolve.pm.GetCurrentProject().GetName())
+        self.assertIn(("create", "Trailer"), resolve.pm.calls)
+
+    def test_push_stamps_markers_and_writes_ledger(self):
+        resolve = FakeResolve(FakeProject("Untitled Project"))
+        entry = kr.push(resolve, self.draft, idea="pace")
+        project = resolve.pm.GetCurrentProject()
+        tl = project.timelines[-1]
+        self.assertEqual("K d22a pace", tl.GetName())
+        self.assertEqual("Kionjo", project.pool.root.subs[0].GetName())
+        self.assertIs(tl.folder, project.pool.root.subs[0].subs[0])
+        labels = []
+        for item in tl.GetItemListInTrack("video", 1):
+            (info,) = item.GetMarkers().values()
+            self.assertEqual("Cream", info["color"])
+            labels.append(kr.parse_tag(info["customData"])["label"])
+        self.assertEqual([s["label"] for s in SIDECAR["segments"]], labels)
+        ledger = json.loads((self.kionjo / "cut" / "resolve-ledger.json").read_text(encoding="utf-8"))
+        self.assertEqual(1, len(ledger))
+        self.assertEqual(SIDECAR, ledger[0]["sidecar"])
+        self.assertRegex(ledger[0]["fingerprint"], r"^[0-9a-f]{40}$")
+        self.assertEqual(tl.GetUniqueId(), entry["uid"])
+        self.assertNotIn("sidecar", entry)
+
+    def test_pull_writes_edit_and_diff_against_ledger(self):
+        resolve = FakeResolve(FakeProject("Untitled Project"))
+        kr.push(resolve, self.draft)
+        tl = resolve.pm.GetCurrentProject().timelines[-1]
+        tl.tracks["video"][0][1].src_start += 15  # the person trims 02_S01's head by half a second
+        edit, lines, path = kr.pull(resolve, self.kionjo)
+        self.assertEqual(["trimmed: 02_S01 in 0.50 -> 1.00 s, out 2.50 -> 2.50 s"], lines)
+        self.assertEqual(self.kionjo / "cut" / "from-resolve", path.parent)
+        self.assertTrue(path.name.startswith("K d22a-") and path.name.endswith(".edit.json"), path.name)
+        on_disk = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual("Trailer", on_disk["project"])
+        self.assertEqual(len(SIDECAR["segments"]), len(on_disk["clips"]))
+        self.assertTrue(path.with_name(path.name.replace(".edit.json", ".otio")).exists())
+
+    def test_pull_untagged_timeline_has_no_diff(self):
+        items = pushed_timeline(tags=False)
+        resolve = FakeResolve(FakeProject("Trailer", [FakeTimeline("my own cut", video=[items])]))
+        edit, lines, path = kr.pull(resolve, self.kionjo, timeline="my own cut")
+        self.assertEqual([], lines)
+        self.assertEqual(4, len(edit["clips"]))
+
+    def test_notes_lists_markers_and_selected_clips(self):
+        items = pushed_timeline()
+        tl = FakeTimeline("cut", video=[items], selected=[items[2]],
+                          markers={60: {"color": "Blue", "name": "", "note": "faster", "duration": 1, "customData": ""}})
+        out = kr.notes(FakeResolve(FakeProject("Trailer", [tl])))
+        self.assertEqual("cut", out["timeline"])
+        self.assertEqual(["faster"], [m["note"] for m in out["markers"]])
+        self.assertEqual(["03_S02"], [c["label"] for c in out["selection"]])
 
 
 if __name__ == "__main__":

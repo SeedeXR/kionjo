@@ -3,6 +3,16 @@
 All notable changes to Kionjo are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- Resolve bridge (`Tools~/kionjo_resolve.py`, needs DaVinci Resolve Studio running): `push` lays out a draft as a new
+  timeline with every clip tagged by its shot, `pull` reads any timeline back as an edit file plus a diff against what
+  was pushed (moves, trims, additions, removals, disabled clips, notes), `notes` lists the person's markers and
+  selected clips. See the agent guide.
+- The Cut writes `<draft>.timeline.json` beside the FCP7 XML: the picture track the bridge tags and diffs against.
+
 ## [0.3.0] - 2026-12-10
 
 ### Added
