@@ -203,7 +203,7 @@ class DiffTests(unittest.TestCase):
         items = pushed_timeline()
         items.append(FakeItem(240, 300, 360, 432, FakeMediaPoolItem("D:/T/eye.mp4", 36.0), markers=tag("03_S02")))
         lines = kr.diff(SIDECAR, kr.read_timeline(FakeTimeline(video=[items])))
-        self.assertIn("twice: 03_S02 appears 2 times", lines)
+        self.assertIn("twice: 03_S02 appears 2 times, at 4.0 s and 8.0 s", lines)
 
     def test_diff_ignores_audio(self):
         audio = [[FakeItem(0, 300, 0, 300, FakeMediaPoolItem("D:/M/music.mp3", 30.0))]]
@@ -440,6 +440,33 @@ class PushPullTests(unittest.TestCase):
         items.insert(2, FakeItem(120, 180, 432, 504, FakeMediaPoolItem("D:\\T\\eye.mp4", 36.0)))
         lines = kr.diff(SIDECAR, kr.read_timeline(FakeTimeline(video=[items])))
         self.assertEqual(["trimmed: 03_S02 in 10.00 -> 12.00 s, out 12.00 -> 14.00 s"], lines)
+
+    # ---- deferred minors from the final review
+
+    def test_unreadable_rates_are_reported(self):
+        items = [FakeItem(0, 60, 0, 60, FakeMediaPoolItem("D:/T/odd.mp4", ""))]
+        edit = kr.read_timeline(FakeTimeline(fps=None, video=[items]))
+        self.assertEqual(["Timeline frame rate unreadable; assumed 30 fps.",
+                          "odd.mp4: source frame rate unreadable; assumed the timeline's 30 fps."], edit["warnings"])
+
+    def test_fingerprint_survives_a_title_and_a_fileless_clip_with_one_name(self):
+        items = [FakeItem(0, 30, name="X"), FakeItem(30, 60, 0, 30, FakeMediaPoolItem("", 30.0), name="X")]
+        self.assertEqual(40, len(kr.fingerprint(kr.read_timeline(FakeTimeline(video=[items])))))
+
+    def test_pull_refuses_a_missing_kionjo_folder(self):
+        resolve = FakeResolve(FakeProject("Trailer", [FakeTimeline("cut", video=[pushed_timeline()])]))
+        with self.assertRaises(kr.BridgeError) as err:
+            kr.pull(resolve, Path(self.tmp.name) / "nowhere" / "Kionjo", timeline="cut")
+        self.assertIn("nowhere", str(err.exception))
+        self.assertFalse((Path(self.tmp.name) / "nowhere").exists())
+
+    def test_push_with_a_corrupt_ledger_imports_nothing(self):
+        (self.kionjo / "cut" / "resolve-ledger.json").write_text("{", encoding="utf-8")
+        project = FakeProject("Untitled Project")
+        with self.assertRaises(kr.BridgeError) as err:
+            kr.push(FakeResolve(project), self.draft)
+        self.assertIn("resolve-ledger.json", str(err.exception))
+        self.assertEqual(0, project.GetTimelineCount())
 
 
 if __name__ == "__main__":

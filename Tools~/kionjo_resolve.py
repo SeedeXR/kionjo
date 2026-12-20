@@ -63,7 +63,7 @@ def _marker_film_seconds(frame, fps, clip=None):
     return clip["filmStart"] + frame / fps - (clip["inSeconds"] or 0.0)
 
 
-def _read_item(item, track, index, start_frame, fps):
+def _read_item(item, track, index, start_frame, fps, warnings):
     mpi = item.GetMediaPoolItem()
     clip = {
         "uid": item.GetUniqueId(), "track": track, "trackIndex": index, "kind": "media" if mpi else "title",
@@ -73,7 +73,10 @@ def _read_item(item, track, index, start_frame, fps):
         "enabled": bool(item.GetClipEnabled()), "color": item.GetClipColor() or "", "tag": None,
     }
     if mpi:
-        src_fps = _fps(mpi.GetClipProperty("FPS")) or fps
+        src_fps = _fps(mpi.GetClipProperty("FPS"))
+        if not src_fps:
+            src_fps = fps
+            warnings.append(f"{clip['name']}: source frame rate unreadable; assumed the timeline's {fps:g} fps.")
         clip.update(source=mpi.GetClipProperty("File Path") or None, sourceFps=src_fps,
                     sourceIn=item.GetSourceStartFrame(), sourceOut=item.GetSourceEndFrame())
         clip["inSeconds"] = clip["sourceIn"] / src_fps
@@ -90,13 +93,17 @@ def _note(info, at, fps, clip):
 
 def read_timeline(timeline):
     """The edit model of a timeline: its clips in film order, the person's markers, and the selection."""
-    fps = _fps(timeline.GetSetting("timelineFrameRate")) or 30.0
+    warnings = []
+    fps = _fps(timeline.GetSetting("timelineFrameRate"))
+    if not fps:
+        fps = 30.0
+        warnings.append("Timeline frame rate unreadable; assumed 30 fps.")
     start = timeline.GetStartFrame() or 0
     clips, raw_markers = [], []
     for track in ("video", "audio"):
         for index in range(1, (timeline.GetTrackCount(track) or 0) + 1):
             for item in timeline.GetItemListInTrack(track, index) or []:
-                clip = _read_item(item, track, index, start, fps)
+                clip = _read_item(item, track, index, start, fps, warnings)
                 for frame, info in sorted((item.GetMarkers() or {}).items()):
                     tag = parse_tag(info.get("customData"))
                     if tag and clip["tag"] is None:
@@ -116,14 +123,14 @@ def read_timeline(timeline):
     markers.sort(key=lambda m: m["at"])
 
     return {"timeline": timeline.GetName(), "uid": timeline.GetUniqueId(), "fps": fps, "startFrame": start,
-            "clips": clips, "markers": markers,
+            "clips": clips, "markers": markers, "warnings": warnings,
             "selection": [i.GetUniqueId() for i in (timeline.GetSelectedClips() or [])]}
 
 
 def fingerprint(edit):
     """sha1 of what the clips are and where; changes when anyone trims, moves, adds, removes or disables a clip."""
-    rows = sorted((c["track"], c["trackIndex"], c["source"] or c["name"], c["sourceIn"], c["sourceOut"],
-                   round(c["filmStart"], 3), c["enabled"]) for c in edit["clips"])
+    rows = sorted(((c["track"], c["trackIndex"], c["source"] or c["name"], c["sourceIn"], c["sourceOut"],
+                    round(c["filmStart"], 3), c["enabled"]) for c in edit["clips"]), key=repr)  # titles hold None
     return hashlib.sha1(repr(rows).encode("utf-8")).hexdigest()
 
 
@@ -182,10 +189,10 @@ def diff(sidecar, edit, pushed_frames=None):
     label_of = _labels(video, segments, by_label)
     tagged = [c for c in video if c["uid"] in label_of]
 
-    first, counts = {}, {}
+    first, places = {}, {}
     for c in tagged:
         label = label_of[c["uid"]]
-        counts[label] = counts.get(label, 0) + 1
+        places.setdefault(label, []).append(c["filmStart"])
         first.setdefault(label, c)
     current = list(first)  # film order, first occurrence of each label
 
@@ -214,7 +221,8 @@ def diff(sidecar, edit, pushed_frames=None):
             added.append(f"added: {c['name']} {c['inSeconds']:.2f}-{c['outSeconds']:.2f} s at {c['filmStart']:.1f} s")
     removed = [f"removed: {label}" for label in pushed if label not in first]
     disabled = [f"disabled: {label}" for label in current if not first[label]["enabled"]]
-    twice = [f"twice: {label} appears {n} times" for label, n in counts.items() if n > 1]
+    twice = [f"twice: {label} appears {len(at)} times, at " + " and ".join(f"{t:.1f} s" for t in sorted(at))
+             for label, at in places.items() if len(at) > 1]
     for m in edit["markers"]:
         notes.append(f"note {m['label'] or '-'} @ {m['at']:.1f} s [{m['color']}] {m['note'] or m['name']}".rstrip())
     return moved + trimmed + added + removed + disabled + twice + notes
@@ -275,7 +283,10 @@ def _ledger_path(kionjo_dir):
 
 def _read_ledger(kionjo_dir):
     path = _ledger_path(kionjo_dir)
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+    try:
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+    except ValueError as err:
+        raise BridgeError(f"{path} is not valid JSON ({err}); fix it or move it aside.") from None
 
 
 def _now():
@@ -309,6 +320,8 @@ def push(resolve, draft_dir, idea="", switch=False):
     if not xml.exists():
         raise BridgeError(f"{xml} is missing; cut the draft again with Kionjo.")
     draft = sidecar.get("draft") or draft_dir.name
+    kionjo_dir = draft_dir.parent.parent
+    ledger = _read_ledger(kionjo_dir)  # before touching Resolve: a bad ledger must not leave an unrecorded timeline
 
     project = _open_project(resolve, sidecar["baseName"], switch)
     name = timeline_name([t.GetName() for t in _timelines(project)], draft, idea)
@@ -339,8 +352,6 @@ def push(resolve, draft_dir, idea="", switch=False):
     # seconds are not what the person starts from. Trims are diffed against these.
     frames = {c["tag"]["label"]: [c["sourceIn"], c["sourceOut"]]
               for c in as_read["clips"] if c["track"] == "video" and c["tag"] and c["sourceIn"] is not None}
-    kionjo_dir = draft_dir.parent.parent
-    ledger = _read_ledger(kionjo_dir)
     ledger.append(dict(entry, sidecar=sidecar, frames=frames))
     _ledger_path(kionjo_dir).parent.mkdir(parents=True, exist_ok=True)
     _ledger_path(kionjo_dir).write_text(json.dumps(ledger, indent=1), encoding="utf-8")
@@ -366,9 +377,11 @@ def pull(resolve, kionjo_dir, timeline=None):
     """Read a timeline (by name, else the current one) into an edit file, export OTIO beside it, and diff it
     against the plan Kionjo pushed. Returns (edit, diff lines, edit file path)."""
     kionjo_dir = Path(kionjo_dir).resolve()
+    if not kionjo_dir.is_dir():
+        raise BridgeError(f"No Kionjo folder at {kionjo_dir}; run from the game project or pass --kionjo.")
     project, tl = _find_timeline(resolve, timeline)
     edit = read_timeline(tl)
-    edit.update(project=project.GetName(), pulledAt=_now(), warnings=[])
+    edit.update(project=project.GetName(), pulledAt=_now())
     out_dir = Path(kionjo_dir) / "cut" / "from-resolve"
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = re.sub(r'[\\/:*?"<>|]', "_", edit["timeline"]) + "-" + datetime.datetime.now().strftime("%Y%m%d-%H%M")
