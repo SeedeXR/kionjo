@@ -20,26 +20,34 @@ namespace SeedeXR.Kionjo.EditorTools
         public static string Write(CutPlan plan, string sequenceName, string cutFolder)
         {
             int fps = plan.Fps;
-            var files = new Dictionary<string, string>(); // path -> file id
+            var files = new Dictionary<string, XElement>(); // path -> the file's full definition, at its first use
             int clipId = 0;
 
             XElement Rate() => new("rate", new XElement("timebase", fps), new XElement("ntsc", "FALSE"));
 
-            XElement FileRef(string path, bool video, int durationFrames)
+            XElement FileRef(string path, bool video, int outFrames)
             {
-                if (files.TryGetValue(path, out var id)) return new XElement("file", new XAttribute("id", id));
-                id = $"file-{files.Count + 1}";
-                files[path] = id;
+                if (files.TryGetValue(path, out var first))
+                {
+                    // Resolve's import never returns when a clip reaches past its file's declared duration
+                    // (measured on 21.1.2), so the definition grows to cover every later use.
+                    var duration = first.Element("duration");
+                    if (int.Parse(duration.Value, CultureInfo.InvariantCulture) < outFrames)
+                        duration.Value = outFrames.ToString(CultureInfo.InvariantCulture);
+                    return new XElement("file", first.Attribute("id"));
+                }
                 var media = video
                     ? new XElement("media", new XElement("video", new XElement("samplecharacteristics",
                         new XElement("width", plan.Width), new XElement("height", plan.Height))))
                     : new XElement("media", new XElement("audio", new XElement("channelcount", 2)));
-                return new XElement("file", new XAttribute("id", id),
+                var file = new XElement("file", new XAttribute("id", $"file-{files.Count + 1}"),
                     new XElement("name", Path.GetFileName(path)),
                     new XElement("pathurl", PathUrl(path)),
                     Rate(),
-                    new XElement("duration", durationFrames),
+                    new XElement("duration", outFrames),
                     media);
+                files[path] = file;
+                return file;
             }
 
             XElement Clip(string name, string path, bool video, float filmStart, float length, float sourceIn)

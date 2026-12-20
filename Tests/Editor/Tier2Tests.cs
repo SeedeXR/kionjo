@@ -53,6 +53,23 @@ namespace SeedeXR.Kionjo.Tests
             Assert.AreEqual("30", clip.Element("rate").Element("timebase").Value);
         }
 
+        // Measured on DaVinci Resolve 21.1.2 (2026-12-20): when a clip reaches past its file's declared duration,
+        // ImportTimelineFromFile never returns (Kilwa draft22 hung Resolve twice; the same XML with each file's
+        // duration raised to its furthest out point imported in 1.4 s). A reused file must cover every use.
+        [Test]
+        public void ReusedFile_DeclaresDurationPastEveryUse_ResolveHangsOtherwise()
+        {
+            var p = Plan();
+            p.Segments.Add(new CutSegment { Label = "03_S01b", Kind = SegmentKind.Video, SourcePath = "D:/T/S03_take06.mp4", SourceIn = 40f, Duration = 2f, FilmStart = 13.5f });
+            var doc = XDocument.Parse(Fcp7XmlWriter.Write(p, "T", "D:/cut/draft01"));
+            foreach (var clip in doc.Descendants("clipitem"))
+            {
+                var id = clip.Element("file").Attribute("id").Value;
+                var def = doc.Descendants("file").First(f => f.Attribute("id").Value == id && f.Element("duration") != null);
+                Assert.GreaterOrEqual(int.Parse(def.Element("duration").Value), int.Parse(clip.Element("out").Value), clip.Element("name").Value);
+            }
+        }
+
         [Test]
         public void Card_References_SegFile()
         {
