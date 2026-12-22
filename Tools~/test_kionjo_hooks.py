@@ -72,6 +72,11 @@ class MeasureTests(Temp):
             answer = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": is_error}]}}
             self.assertEqual(left, kh.measure(self.transcript(EDIT, EDIT, tried, answer, EDIT))["sinceStep"])
 
+    def test_nothing_worth_keeping_is_an_answer(self):
+        for session, left in (("s1", 1), ("another", 4)):  # dropping another session's note says nothing about this one
+            drop = use("Bash", command=f'python -I "D:/k/Tools~/kionjo_journal.py" pending --drop {session}')
+            self.assertEqual(left, kh.measure(self.transcript(EDIT, EDIT, EDIT, drop, EDIT))["sinceStep"])
+
     def test_reading_about_steps_is_not_writing_one(self):
         m = kh.measure(self.transcript(EDIT, use("Bash", command="python kionjo_journal.py stories"),
                                        use("Bash", command="cat J/x/entry.json"), EDIT))

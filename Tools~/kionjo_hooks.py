@@ -32,19 +32,22 @@ WRITES = re.compile(r"""(?<!\S)>>?\s*["']?(?!\s|&|\d|/dev/null|\$null|NUL\b)[\w.
                     r"""|\b(Set-Content|Add-Content|Out-File|Copy-Item|Move-Item)\b|\b(write_text|write_bytes|json\.dump)\("""
                     r"""|\bopen\([^)\n]*,\s*["'][wax]b?["']|-executeMethod|\bblender\b.*\s(-b|--background)\b|\b(cp|mv)\s+\S""", re.I)
 STEP = re.compile(r"""kionjo_journal\.py["']?\s+(--journal\s+("[^"]*"|\S+)\s+)?step\b""")
+DROP = re.compile(r"""kionjo_journal\.py["']?\s+(--journal\s+("[^"]*"|\S+)\s+)?pending\s+--drop\s+["']?([\w-]+)""")
 NOT_PROMPTS = ("<", "[SYSTEM NOTIFICATION", "[Request interrupted", "Base directory for this skill", "Caveat:")
 
 
 # ----------------------------------------------------------------------------------------------------- measuring
 
-def _action(name, given):
-    """(what kind of work a tool call is, or None; whether it writes a journal step)."""
+def _action(name, given, session):
+    """(what kind of work a tool call is, or None; whether it settles the work so far: a step, or a no for this session)."""
     if name in ("Edit", "Write", "NotebookEdit", "MultiEdit"):
         return "files", str(given.get("file_path") or "").replace("\\", "/").endswith("/entry.json")
     if name in ("Bash", "PowerShell"):
         command = str(given.get("command") or "")
         writes = bool(WRITES.search(command))
         step = bool(STEP.search(command)) or (writes and "entry.json" in command)
+        dropped = DROP.search(command)
+        step = step or bool(dropped and dropped.group(3) == session)
         return ("shell" if writes or step else None), step
     if name.startswith("mcp__"):
         _, server, tool = (name.split("__", 2) + ["", ""])[:3]
@@ -83,7 +86,7 @@ def measure(transcript):
                 for b in blocks:
                     if b.get("type") != "tool_use":
                         continue
-                    work, step = _action(b.get("name") or "", b.get("input") or {})
+                    work, step = _action(b.get("name") or "", b.get("input") or {}, Path(transcript).stem)
                     if step:
                         trying[b.get("id")] = out["sinceStep"]
                         out["sinceStep"] = 0
@@ -149,7 +152,8 @@ def on_stop(event, root):
             "stories verb), title, stage (idea, prototype, build or complete), making, reference, goal, achieved, hurdle, "
             "trick, decisions (list), hookOptions (list), media (list of {path, role, note}). Forward slashes in paths. "
             "Record only what happened. The same command later in this session updates the step. If nothing is worth keeping, "
-            "say so in one short line. Then carry on: this is asked once per session."}
+            f"run this instead and say so in one short line:\n{_tool()} pending --drop {event['session_id']}\n"
+            "Then carry on: this is asked once per session."}
 
 
 def on_end(event, root):
