@@ -78,13 +78,13 @@ class StepTests(Temp):
         self.assertEqual("Cradle-MR", kj.resolve_project(self.root, "CRADLE")[0])
 
     def test_unknown_project_never_blocks(self):
-        kj.add_project(self.root, "Baraza VR")
-        folder, warnings = kj.write_step(self.root, step(project="Baraza"))
-        self.assertEqual("Baraza", self.entry(folder)["project"])
-        self.assertTrue(any("Baraza VR" in w for w in warnings))
-        self.assertEqual((("Baraza"), False), kj.resolve_project(self.root, "baraza")[:2])
-        kj.add_project(self.root, "Baraza VR", aliases=["Baraza"])
-        self.assertEqual("Baraza VR", kj.resolve_project(self.root, "Baraza")[0])
+        kj.add_project(self.root, "Harbor VR")
+        folder, warnings = kj.write_step(self.root, step(project="Harbor"))
+        self.assertEqual("Harbor", self.entry(folder)["project"])
+        self.assertTrue(any("Harbor VR" in w for w in warnings))
+        self.assertEqual((("Harbor"), False), kj.resolve_project(self.root, "harbor")[:2])
+        kj.add_project(self.root, "Harbor VR", aliases=["Harbor"])
+        self.assertEqual("Harbor VR", kj.resolve_project(self.root, "Harbor")[0])
 
     def test_same_session_updates_its_step(self):
         a, _ = kj.write_step(self.root, step(media=["D:/a.mp4"], brief="keep"), session_id="s1", today="2026-12-22")
@@ -315,11 +315,11 @@ class RepairTests(Temp):
 
     def test_propose(self):
         self.raw("2026-01-01-a", json.dumps({"title": "A"}))
-        self.raw("2026-01-02-b", json.dumps({"title": "B", "project": "Baraza VR", "feature": "x"}))
-        self.raw("2026-01-03-c", json.dumps({"title": "C", "project": "Baraza", "feature": "x"}))
+        self.raw("2026-01-02-b", json.dumps({"title": "B", "project": "Harbor VR", "feature": "x"}))
+        self.raw("2026-01-03-c", json.dumps({"title": "C", "project": "Harbor", "feature": "x"}))
         m = kj.propose(self.root)
         self.assertEqual(["2026-01-01-a"], list(m["entries"]))
-        self.assertIn(["Baraza", "Baraza VR"], m["alike"])
+        self.assertIn(["Harbor", "Harbor VR"], m["alike"])
 
 
 if __name__ == "__main__":

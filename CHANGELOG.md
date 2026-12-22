@@ -13,7 +13,10 @@ All notable changes to Kionjo are documented here. The format follows
 - Capture without being asked (`Tools~/kionjo_hooks.py`): Claude Code hooks that ask once for a journal step after real
   work, leave a note when a session ends without one, and hand it to the next session.
 - Resolve bridge for stories: `lay` makes a timeline from a story's videos or a list of picks, `answer` copies a
-  timeline for the agent to work in, `export` renders under a 100 MB upload limit, `pull --story` reads one back.
+  timeline for the agent to work in, `export` renders under a 100 MB upload limit with its sound at -14 LUFS, `pull --story`
+  reads one back. `lay --fill` fills a vertical frame, `lay --hook` puts the opening words above the picture.
+- Documentation~/ResolveRecipes.md: what a script can and cannot do in Resolve (effects, titles, subtitles, sound,
+  layouts), measured in rendered files.
 - Resolve bridge (`Tools~/kionjo_resolve.py`, needs DaVinci Resolve Studio running): `push` lays out a draft as a new
   timeline with every clip tagged by its shot, `pull` reads any timeline back as an edit file plus a diff against what
   was pushed (moves, trims, additions, removals, disabled clips, notes), `notes` lists the person's markers and

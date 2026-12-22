@@ -441,6 +441,8 @@ STORY_FPS = 30
 AUDIO_KBPS = 192
 MAX_KBPS, MIN_KBPS = 16000, 1500  # above, no gain a platform keeps; below, 1080p falls apart
 EXPORT_GB = 3
+HOOK_SECONDS = 2.5
+LOUDNESS = "loudnorm=I=-14:TP=-1:LRA=11"  # what the Cut aims at; Resolve's own limiter let peaks over 0 dB through
 
 
 def story_dir(root, project, feature):
@@ -498,8 +500,31 @@ def _record_locked(root, project, feature, resolve_project, timeline, draft):
     return entry
 
 
-def lay(resolve, root, project, feature, idea="", picks=None, landscape=False, switch=False):
-    """A new timeline from the story's videos, each clip tagged with its step. Returns the ledger entry and warnings."""
+def _add_hook(resolve, timeline, text, warnings):
+    """Opening words above the picture. Resolve inserts a title into track 1 and pushes the clips along, so it goes in
+    after the last clip and is then moved. Titles need the Edit page open."""
+    resolve.OpenPage("edit")
+    fps, start, end = round(_fps(timeline.GetSetting("timelineFrameRate")) or STORY_FPS), timeline.GetStartFrame(), timeline.GetEndFrame()
+    timeline.SetCurrentTimecode(f"{end // (fps * 3600):02}:{end // (fps * 60) % 60:02}:{end // fps % 60:02}:{end % fps:02}")
+    title = timeline.InsertFusionTitleIntoTimeline("Text+")
+    if not title:
+        warnings.append("Resolve did not add the hook; add it by hand.")
+        return
+    if timeline.GetTrackCount("video") < 2:
+        timeline.AddTrack("video")
+    if not timeline.MoveItems([title], {"trackIndex": 2, "startFrame": start}):
+        warnings.append("The hook is at the end of the timeline; move it to the start by hand.")
+    title.SetRightOffset(title.GetRightOffset() + max(0, title.GetDuration() - round(HOOK_SECONDS * fps)))
+    tools = title.GetFusionCompByIndex(1).GetToolList().values()
+    words = next(t for t in tools if t.GetAttrs()["TOOLS_RegID"] == "TextPlus")
+    for name, value in {"StyledText": text, "Style": "Bold", "Size": 0.09, "Center": {1: 0.5, 2: 0.72}, "Enabled2": 1,
+                        "Thickness2": 0.12, "Red2": 0, "Green2": 0, "Blue2": 0}.items():  # white with a black outline
+        words.SetInput(name, value)
+
+
+def lay(resolve, root, project, feature, idea="", picks=None, landscape=False, switch=False, fill=False, hook=""):
+    """A new timeline from the story's videos, each clip tagged with its step. fill crops the clips to the whole frame;
+    hook is the opening words. Returns the ledger entry and warnings."""
     warnings = []
     clips = _story_clips(root, project, feature, picks, warnings)
     _read_ledger(story_dir(root, project, feature))  # before touching Resolve: a bad ledger must not leave a stray timeline
@@ -534,6 +559,8 @@ def lay(resolve, root, project, feature, idea="", picks=None, landscape=False, s
     timeline.SetSetting("useCustomSettings", "1")
     timeline.SetSetting("timelineResolutionWidth", str(width))
     timeline.SetSetting("timelineResolutionHeight", str(height))
+    if fill:
+        timeline.SetSetting("timelineInputResMismatchBehavior", "scaleToCrop")
     rp.SetCurrentTimeline(timeline)
     pool.AppendToTimeline(infos)
     laid = sorted(timeline.GetItemListInTrack("video", 1) or [], key=lambda i: i.GetStart())
@@ -547,6 +574,8 @@ def lay(resolve, root, project, feature, idea="", picks=None, landscape=False, s
         if pair:
             left.remove(pair)
             item.AddMarker(0, TAG_COLOR, TAG_NAME, "", 1, pair[1])
+    if hook:
+        _add_hook(resolve, timeline, hook, warnings)
     return dict(_record(root, project, feature, rp, timeline, "cut1"), warnings=warnings)
 
 
@@ -587,19 +616,21 @@ def bit_rate(seconds):
     return kbps
 
 
-def _shrink(file, kbps):
-    """Encode a render again at a rate that fits the upload limit."""
+def _finish(file, kbps=None, level=False):
+    """Pass a render through ffmpeg: encode the picture again to fit the upload limit, bring the sound to its level."""
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
-        raise BridgeError(f"The export is over the 100 MB upload limit and ffmpeg is not here to shrink it: {file}")
-    small = file.with_suffix(".small.mp4")
-    done = subprocess.run([ffmpeg, "-v", "error", "-y", "-i", str(file), "-c:v", "libx264", "-b:v", f"{kbps}k", "-maxrate", f"{kbps}k",
-                           "-bufsize", f"{2 * kbps}k", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", f"{AUDIO_KBPS}k",
-                           "-movflags", "+faststart", str(small)], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        raise BridgeError(f"ffmpeg is not here to finish the export: {file}")
+    picture = ["-c:v", "libx264", "-b:v", f"{kbps}k", "-maxrate", f"{kbps}k", "-bufsize", f"{2 * kbps}k", "-pix_fmt", "yuv420p"] \
+        if kbps else ["-c:v", "copy"]
+    sound = (["-af", LOUDNESS, "-ar", "48000"] if level else []) + ["-c:a", "aac", "-b:a", f"{AUDIO_KBPS}k"]
+    done_file = file.with_suffix(".finished.mp4")
+    done = subprocess.run([ffmpeg, "-v", "error", "-y", "-i", str(file), *picture, *sound, "-movflags", "+faststart", str(done_file)],
+                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if done.returncode:
-        small.unlink(missing_ok=True)
-        raise BridgeError(f"ffmpeg could not shrink the export: {done.stderr.strip()[-300:]}")
-    small.replace(file)
+        done_file.unlink(missing_ok=True)
+        raise BridgeError(f"ffmpeg could not finish the export: {done.stderr.strip()[-300:]}")
+    done_file.replace(file)
 
 
 def _running_since(pid, since):
@@ -676,8 +707,9 @@ def _free_gb():
     return status.freePage / 1024 ** 3
 
 
-def export(resolve, root, project, feature, platform, timeline=None):
-    """Render a timeline (by name, else the current one) under the upload limit and put it on the card."""
+def export(resolve, root, project, feature, platform, timeline=None, keep_sound=False):
+    """Render a timeline (by name, else the current one) under the upload limit, bring its sound to -14 LUFS unless
+    keep_sound, and put it on the card."""
     rp, tl = _story_timeline(resolve, root, project, feature, timeline)
     if rp.IsRenderingInProgress():
         raise BridgeError("Resolve is already rendering. Try again when it is done.")
@@ -713,13 +745,16 @@ def export(resolve, root, project, feature, platform, timeline=None):
             rp.DeleteRenderJob(job)
         if status.get("JobStatus") != "Complete" or not file.is_file():
             raise BridgeError(f"The export did not finish: {status.get('Error') or status.get('JobStatus') or 'no file was written'}.")
-        if file.stat().st_size > kj.UPLOAD_LIMIT:
-            _shrink(file, bit_rate(seconds))
+        heard = any(tl.GetItemListInTrack("audio", n) for n in range(1, (tl.GetTrackCount("audio") or 0) + 1))
+        level, kbps = heard and not keep_sound, bit_rate(seconds) if file.stat().st_size > kj.UPLOAD_LIMIT else None
+        if level or kbps:
+            _finish(file, kbps, level)
     size = file.stat().st_size
     if size > kj.UPLOAD_LIMIT:
         raise BridgeError(f"The export is {size / 1048576:.0f} MB, over the 100 MB upload limit: {file}")
     kj.change_card(root, project, feature, export=(platform, file.resolve()))
-    return {"file": file.resolve().as_posix(), "mb": round(size / 1048576, 1), "timeline": tl.GetName()}
+    return {"file": file.resolve().as_posix(), "mb": round(size / 1048576, 1), "sound": "-14 LUFS" if level else "as mixed" if heard else "none",
+            "timeline": tl.GetName()}
 
 
 # ---------------------------------------------------------------------------------------------------- command line
@@ -748,11 +783,14 @@ def main(argv=None):
         p.add_argument("--journal", help="the journal folder (default: KIONJO_JOURNAL, else ~/KionjoJournal)")
         if verb == "export":
             p.add_argument("--platform", required=True)
+            p.add_argument("--keep-sound", action="store_true", help="leave the sound level as mixed in Resolve")
         else:
             p.add_argument("--idea", default="", help="a few words naming the idea, used in the timeline name")
         if verb == "lay":
             p.add_argument("--picks", help="a JSON list of {path, in, out, step, sound}, in film order, in seconds; sound false leaves it out")
             p.add_argument("--landscape", action="store_true", help="1920x1080 instead of 1080x1920")
+            p.add_argument("--fill", action="store_true", help="crop the clips to fill the frame instead of leaving bars")
+            p.add_argument("--hook", default="", help="opening words shown above the picture for the first seconds")
             p.add_argument("--switch", action="store_true", help="open the story's project even if another one is open")
         else:
             p.add_argument("--timeline", help="timeline name (default: the current timeline)")
@@ -770,11 +808,11 @@ def main(argv=None):
             root = kj.journal_root(args.journal)
             if args.verb == "lay":
                 out = lay(resolve, root, args.project, args.feature, args.idea, kj.read_json(args.picks) if args.picks else None,
-                          args.landscape, args.switch)
+                          args.landscape, args.switch, args.fill, args.hook.replace("\\n", "\n"))
             elif args.verb == "answer":
                 out = answer(resolve, root, args.project, args.feature, args.timeline, args.idea)
             else:
-                out = export(resolve, root, args.project, args.feature, args.platform, args.timeline)
+                out = export(resolve, root, args.project, args.feature, args.platform, args.timeline, args.keep_sound)
             print(json.dumps(out, indent=1, ensure_ascii=False))
         elif args.verb == "pull":
             folder = args.kionjo

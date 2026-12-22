@@ -307,10 +307,10 @@ python -I "<kionjo package>/Tools~/kionjo_journal.py" <verb>     (--journal <fol
   repair --propose > map.json                a mapping to fill in; then repair --mapping map.json, and --apply once the
                                              person has read what it would change
 python -I "<kionjo package>/Tools~/kionjo_resolve.py" <verb>
-  lay <project> <feature> [--picks picks.json] [--idea "..."] [--landscape]
+  lay <project> <feature> [--picks picks.json] [--idea "..."] [--landscape] [--fill] [--hook "opening words"]
   answer <project> <feature> [--timeline NAME] [--idea "..."]
   pull --story <project> <feature> [--timeline NAME]
-  export <project> <feature> --platform linkedin [--timeline NAME]
+  export <project> <feature> --platform linkedin [--timeline NAME] [--keep-sound]    (long films: run it in the background)
 ```
 
 Making a post together. The person brings intuition, you bring technique; a post needs both:
@@ -332,6 +332,8 @@ Making a post together. The person brings intuition, you bring technique; a post
 `picks.json` is a list of `{"path", "in", "out", "step", "sound"}` in film order, in seconds; `"sound": false` leaves the
 sound out. A story is worth a post when it shows a before and after, a change of mind, or a milestone (`--qualifies`).
 Everything a story makes in Resolve is recorded in `<journal>/cards/<project>--<feature>/`.
+
+Effects, titles, subtitles, sound and window layouts: [ResolveRecipes.md](ResolveRecipes.md), all tried and measured.
 
 Measured on Resolve 21.1.2: `AppendToTimeline` takes an exclusive `endFrame`; `SetRenderSettings` refuses every
 `VideoQuality`, so `export` uses the automatic quality and shrinks with ffmpeg only when the file is too big; a clip's

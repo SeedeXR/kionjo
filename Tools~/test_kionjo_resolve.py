@@ -487,8 +487,36 @@ class StoryTimeline(FakeTimeline):
     def GetSetting(self, key=None):
         return self.settings.get(key) or super().GetSetting(key)
 
+    def SetCurrentTimecode(self, timecode): self.timecode = timecode; return True
+    def AddTrack(self, kind): self.tracks[kind].append([]); return True
+
+    def InsertFusionTitleIntoTimeline(self, name):
+        title = FakeTitle(self.GetEndFrame(), self.GetEndFrame() + 150, name=name)
+        self.tracks["video"][0].append(title)
+        return title
+
+    def MoveItems(self, items, to):
+        for i in items:
+            self.tracks["video"][0].remove(i)
+            i.start, i.end = to["startFrame"], to["startFrame"] + i.end - i.start
+            self.tracks["video"][to["trackIndex"] - 1].append(i)
+        return True
+
     def GetEndFrame(self): return max((i.end for t in self.tracks["video"] for i in t), default=self.start)
     def SetName(self, name): self.name = name; return True
+
+
+class FakeTitle(FakeItem):
+    """A Text+ title: its Fusion comp and its one tool are the item itself."""
+    inputs = None
+
+    def GetDuration(self): return self.end - self.start
+    def GetRightOffset(self): return 0
+    def SetRightOffset(self, frames): self.end -= frames; return True
+    def GetFusionCompByIndex(self, index): return self
+    def GetToolList(self): return {1: self}
+    def GetAttrs(self): return {"TOOLS_RegID": "TextPlus"}
+    def SetInput(self, name, value): self.inputs = {**(self.inputs or {}), name: value}
 
 
 class StoryPool(FakeMediaPool):
@@ -648,6 +676,25 @@ class StoryTests(unittest.TestCase):
             kr.export(self.resolve, self.root, "My Game", "ghost", "linkedin")
         self.assertEqual(["stopped"], calls)
 
+    def test_hook_sits_above_the_picture_and_moves_nothing(self):
+        self.resolve.OpenPage = lambda page: True
+        self.lay(fill=True, hook="We banned orange.")
+        tl = self.project.timelines[0]
+        self.assertEqual([(0, 60), (60, 120)], [(i.start, i.end) for i in tl.tracks["video"][0]])
+        self.assertEqual([(0, 75, "We banned orange.")], [(i.start, i.end, i.inputs["StyledText"]) for i in tl.tracks["video"][1]])
+        self.assertEqual("scaleToCrop", tl.settings["timelineInputResMismatchBehavior"])
+        self.assertEqual([], kr.pull(self.resolve, kr.story_dir(self.root, "My Game", "ghost"))[1])
+
+    def test_sound_is_levelled_unless_kept_or_absent(self):
+        self.lay()
+        with mock.patch.object(kr, "_finish") as finish:
+            self.assertEqual("none", kr.export(self.resolve, self.root, "My Game", "ghost", "x")["sound"])
+            self.project.timelines[0].tracks["audio"] = [list(self.project.timelines[0].tracks["video"][0])]
+            self.assertEqual("as mixed", kr.export(self.resolve, self.root, "My Game", "ghost", "x", keep_sound=True)["sound"])
+            finish.assert_not_called()
+            self.assertEqual("-14 LUFS", kr.export(self.resolve, self.root, "My Game", "ghost", "x")["sound"])
+            finish.assert_called_once()
+
     def test_bit_rate_fits_the_limit(self):
         for seconds in (5, 60, 180, 420):
             total = (kr.bit_rate(seconds) + kr.AUDIO_KBPS) * 1000 / 8 * seconds
@@ -677,9 +724,9 @@ class StoryTests(unittest.TestCase):
     def test_export_too_big_is_not_recorded(self):
         self.lay()
         self.project.size = kj.UPLOAD_LIMIT + 1
-        with mock.patch.object(kr, "_shrink") as shrink, self.assertRaisesRegex(kr.BridgeError, "100 MB"):
+        with mock.patch.object(kr, "_finish") as finish, self.assertRaisesRegex(kr.BridgeError, "100 MB"):
             kr.export(self.resolve, self.root, "My Game", "ghost", "linkedin")
-        self.assertEqual(kr.MAX_KBPS, shrink.call_args.args[1])
+        self.assertEqual((kr.MAX_KBPS, False), finish.call_args.args[1:])
         self.assertEqual({}, kj.load_card(self.root, "My Game", "ghost")["exports"])
 
 
