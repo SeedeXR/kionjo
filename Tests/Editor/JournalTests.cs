@@ -113,6 +113,26 @@ namespace SeedeXR.Kionjo.Tests
         }
 
         [Test]
+        public void LoadAll_IgnoresCardsAndPending_KeepsSession()
+        {
+            var e = KionjoJournal.Create(_dir, "Hero", "Game", Day);
+            Directory.CreateDirectory(Path.Combine(_dir, "cards", "game--hero"));
+            Directory.CreateDirectory(Path.Combine(_dir, "pending"));
+            File.WriteAllText(Path.Combine(_dir, "cards", "game--hero.json"), "{}");
+            File.WriteAllText(Path.Combine(_dir, "projects.json"), "[]");
+            var file = Path.Combine(e.Folder, "entry.json");
+            var json = File.ReadAllText(file);
+            File.WriteAllText(file, json.Substring(0, json.LastIndexOf('}')).TrimEnd() + ", \"session\": \"abc\" }");
+
+            var warnings = new List<string>();
+            var all = KionjoJournal.LoadAll(_dir, warnings);
+            Assert.AreEqual(1, all.Count);
+            CollectionAssert.IsEmpty(warnings);
+            KionjoJournal.Save(all[0]);
+            StringAssert.Contains("abc", File.ReadAllText(file));
+        }
+
+        [Test]
         public void Load_MissingMedia_FlaggedNotThrown()
         {
             var e = KionjoJournal.Create(_dir, "Ghost", "Game", Day);

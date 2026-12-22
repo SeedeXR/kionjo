@@ -286,3 +286,55 @@ from the timeline's start; a clip marker counts timeline-rate frames from the st
 usually out of sight in the clip's trimmed head. A clip the person drags in from the same file, overlapping a shot
 they removed, is read as that shot. Resolve reads an imported XML's in and out at the sequence rate; the Cut writes
 them that way, so never "fix" a 36 fps clip's frames in the XML.
+
+## Stories
+
+A story is the steps of one piece of work (journal entries sharing `project` and `feature`) plus one card, from the
+first idea to the post and its numbers. It works from any tool, not only Unity. Python 3.12, no packages:
+
+```
+python -I "<kionjo package>/Tools~/kionjo_journal.py" <verb>     (--journal <folder> goes before the verb)
+  projects                                   the project names to choose from; step PROJECT names must be one of them
+  step - [--new-project]                     write a step from JSON on stdin; the same session, project and feature
+                                             updates its step instead of adding one
+  stories [--digest]                         what is open, with the story closest to done first
+  card <project> <feature> [--idea-person TEXT] [--idea-agent TEXT] [--fact CLAIM URL] [--qualifies RULE WHY] [--leave-out ITEM]
+                           [--platforms P ...] [--use N] ... (card --help lists the rest)
+  refs <project> <feature> [-]               set the ranked references from JSON on stdin; without -, show them
+  refs                                       every reference borrowed from so far, and how its post did
+  check <project> <feature>                  what the post still misses
+  pending                                    sessions that ended without a step
+  repair --propose map.json | --mapping map.json [--apply]
+python -I "<kionjo package>/Tools~/kionjo_resolve.py" <verb>
+  lay <project> <feature> [--picks picks.json] [--idea "..."] [--landscape]
+  answer <project> <feature> [--timeline NAME] [--idea "..."]
+  pull --story <project> <feature> [--timeline NAME]
+  export <project> <feature> --platform linkedin [--timeline NAME]
+```
+
+Making a post together. The person brings intuition, you bring technique; a post needs both:
+
+1. **Spark.** Either side adds the first idea: `card --idea-person` (their own words) or `--idea-agent`.
+2. **Look.** Search afresh for this idea at this moment, never from an old list: real work with a similar subject, format
+   or technique, and tutorials for what the edit needs. Rank at most five, best first, by fit and by how well they were
+   received, and store them with `refs`: `[{"kind": "example" | "tutorial", "who", "url", "why", "borrow", "seen"}]`,
+   45 words each. `seen` is true only for what you watched yourself; when you read about it, say so. Show them in a few
+   lines and let the person pick (`card --use N`). Borrow the technique, never the content.
+3. **Answer.** The other side adds its own idea. Say so when an idea is weak, and why.
+4. **Cut.** Whoever starts lays out the first timeline. `lay` never changes an existing one. Look at an export before you
+   show it.
+5. **Trade.** `pull` the person's edit, then `answer` with a copy; never edit their timeline. Repeat until it is right.
+6. **Words.** One text per platform, facts with sources, nothing from the card's `leaveOut`. Run `check`.
+7. **Go.** Save drafts in the publishing tool. Never publish or schedule until the person says go for that post. When
+   its numbers arrive, put them on the card (`card --numbers linkedin reactions=40 comments=6`) and say in one line whether what they borrowed seems to have helped.
+
+`picks.json` is a list of `{"path", "in", "out", "step", "sound"}` in film order, in seconds; `"sound": false` leaves the
+sound out. A story is worth a post when it shows a before and after, a change of mind, or a milestone (`--qualifies`).
+Everything a story makes in Resolve is recorded in `<journal>/cards/<project>--<feature>/`.
+
+Measured on Resolve 21.1.2: `AppendToTimeline` takes an exclusive `endFrame`; `SetRenderSettings` refuses every
+`VideoQuality`, so `export` uses the automatic quality and shrinks with ffmpeg only when the file is too big; a clip's
+`Tilt` is scaled by how the clip fits the frame (a 16:9 clip in a 1080x1920 timeline moves 0.32 px per unit).
+
+Capture without being asked: `python -I "<kionjo package>/Tools~/kionjo_hooks.py" install` shows the Claude Code hooks it
+would add, and `--apply` adds them after backing up the settings. Ask the person first.

@@ -523,11 +523,24 @@ def _step_command(root, args):
         print("warning:", w)
 
 
+def _post(a):
+    post = {"platform": a.post[0], "url": a.post[1]} if a.post else None
+    if a.numbers:
+        try:
+            numbers = {k: int(v) for k, v in (n.split("=") for n in a.numbers[1:])}
+        except ValueError:
+            raise JournalError("Write numbers as a platform, then name=count: linkedin reactions=40 comments=6") from None
+        if not numbers or (post and post["platform"].lower() != a.numbers[0].lower()):
+            raise JournalError("Give the numbers of one post: a platform, then name=count.")
+        post = {**(post or {"platform": a.numbers[0]}), "numbers": numbers}
+    return post
+
+
 def _card_command(root, a):
     given = dict(title=a.title, kind=a.kind, use=a.use, fact=a.fact, qualifies=a.qualifies,
                  leave_out=a.leave_out, reviewed=a.reviewed, platforms=a.platforms, status=a.status, skip_reason=a.skip_reason,
                  export=(a.export[0], a.export[1:]) if a.export else None,
-                 post={"platform": a.post[0], "url": a.post[1]} if a.post else None)
+                 post=_post(a))
     for by, text in (("person", a.idea_person), ("agent", a.idea_agent)):
         if text:
             change_card(root, a.project, a.feature, idea=(by, text))
@@ -566,6 +579,7 @@ def main(argv=None):
     p.add_argument("--platforms", nargs="+")
     p.add_argument("--export", nargs="+", metavar="PLATFORM FILE")
     p.add_argument("--post", nargs=2, metavar=("PLATFORM", "URL"))
+    p.add_argument("--numbers", nargs="+", metavar="PLATFORM NAME=COUNT", help="how a post did: linkedin reactions=40 comments=6")
     p.add_argument("--status", choices=STATUSES)
     p.add_argument("--skip-reason")
     p = verbs.add_parser("refs", help="set a story's references, best first; alone, list the ones used so far")

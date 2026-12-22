@@ -191,6 +191,14 @@ class CardTests(Temp):
         card = self.change(post={"platform": "linkedin", "numbers": {"reactions": 4}})
         self.assertEqual([{"platform": "linkedin", "url": "https://example.org/p/1", "numbers": {"reactions": 4}}], card["posts"])
 
+    def test_numbers_from_the_command_line(self):
+        run = lambda *a: kj.main(["--journal", str(self.root), "card", "My Game", "ghost", *a])
+        self.assertEqual(0, run("--post", "linkedin", "https://example.org/p/1"))
+        self.assertEqual(0, run("--numbers", "linkedin", "reactions=40", "comments=6"))
+        self.assertEqual([{"platform": "linkedin", "url": "https://example.org/p/1", "numbers": {"reactions": 40, "comments": 6}}],
+                         kj.load_card(self.root, "My Game", "ghost")["posts"])
+        self.assertEqual(1, run("--numbers", "linkedin", "many"))
+
     def test_new_references_keep_the_picked_ones(self):
         two = [self.REF, {**self.REF, "who": "B", "url": "https://example.org/b", "kind": "tutorial"}]
         self.change(references=two, use=2)
