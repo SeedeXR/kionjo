@@ -71,11 +71,11 @@ class StepTests(Temp):
         self.assertTrue(any("take.mp4" in w for w in warnings))
 
     def test_known_project_by_any_spelling(self):
-        kj.add_project(self.root, "Cradle-MR", aliases=["Cradle"])
-        folder, warnings = kj.write_step(self.root, step(project="cradle mr"))
-        self.assertEqual("Cradle-MR", self.entry(folder)["project"])
+        kj.add_project(self.root, "Garden-MR", aliases=["Garden"])
+        folder, warnings = kj.write_step(self.root, step(project="garden mr"))
+        self.assertEqual("Garden-MR", self.entry(folder)["project"])
         self.assertEqual([], warnings)
-        self.assertEqual("Cradle-MR", kj.resolve_project(self.root, "CRADLE")[0])
+        self.assertEqual("Garden-MR", kj.resolve_project(self.root, "GARDEN")[0])
 
     def test_unknown_project_never_blocks(self):
         kj.add_project(self.root, "Harbor VR")

@@ -47,7 +47,7 @@ gains three verbs that read stories through `kionjo_journal`. Buffer stays with 
 `steps(root) -> (list, warnings)`; `story_steps(root, project, feature) -> list`
 
 - [ ] Tests: slug matches the C# examples; a step without `feature`, `project` or `title` is refused; backslash paths
-  become `/`; plain-path media become objects; "cradle mr" finds "Cradle-MR"; an unknown project is written, returned as a
+  become `/`; plain-path media become objects; "garden mr" finds "Garden-MR"; an unknown project is written, returned as a
   warning and stored unconfirmed; same session and feature updates the same folder and unions `media` and `decisions`;
   another session gets `-2`; `Posted` is forced to `Draft`; an older step's pending capture moves to the new step and is
   marked `dropped` there; unknown fields survive.
