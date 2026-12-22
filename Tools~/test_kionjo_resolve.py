@@ -520,7 +520,7 @@ class StoryProject(FakeProject):
 
     def SetSetting(self, key, value): self.settings[key] = value; return True
     def SetCurrentRenderFormatAndCodec(self, fmt, codec): self.render["format"] = (fmt, codec); return True
-    def SetRenderSettings(self, settings): self.render.update(settings); return True
+    def SetRenderSettings(self, settings): self.render.update(settings); return "VideoQuality" not in settings  # as 21.1.2 does
     def AddRenderJob(self): return "job-1"
     def DeleteRenderJob(self, job): self.deleted.append(job); return True
     def IsRenderingInProgress(self): return False
@@ -642,8 +642,9 @@ class StoryTests(unittest.TestCase):
     def test_export_too_big_is_not_recorded(self):
         self.lay()
         self.project.size = kj.UPLOAD_LIMIT + 1
-        with self.assertRaisesRegex(kr.BridgeError, "100 MB"):
+        with mock.patch.object(kr, "_shrink") as shrink, self.assertRaisesRegex(kr.BridgeError, "100 MB"):
             kr.export(self.resolve, self.root, "My Game", "ghost", "linkedin")
+        self.assertEqual(kr.MAX_KBPS, shrink.call_args.args[1])
         self.assertEqual({}, kj.load_card(self.root, "My Game", "ghost")["exports"])
 
 

@@ -23,6 +23,8 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 from collections import Counter
@@ -447,24 +449,24 @@ def story_dir(root, project, feature):
 
 
 def _story_clips(root, project, feature, picks, warnings):
-    """[(path, in seconds, out seconds or None for the whole file, the step it is from)]"""
+    """[(path, in seconds, out seconds or None for the whole file, the step it is from, with its sound)]"""
     clips = []
     if picks is not None:
         for p in picks:
             if not p["out"] > p["in"] >= 0:
                 raise BridgeError(f"The pick of {p['path']} must end after it starts ({p['in']} to {p['out']} s).")
-            clips.append((p["path"], p["in"], p["out"], p.get("step", "")))
+            clips.append((p["path"], p["in"], p["out"], p.get("step", ""), p.get("sound", True)))
     else:
         for e in kj.story_steps(root, project, feature):
             for m in kj._media(e.get("media")):
                 if m["role"] != "still" and Path(m["path"]).suffix.lower() in VIDEO:
                     whole = m["outPoint"] <= m["inPoint"]
-                    clips.append((m["path"], m["inPoint"], None if whole else m["outPoint"], Path(e["_folder"]).name))
+                    clips.append((m["path"], m["inPoint"], None if whole else m["outPoint"], Path(e["_folder"]).name, True))
     found = [c for c in clips if os.path.isfile(c[0])]
     warnings += [f"Not found: {c[0]}" for c in clips if c not in found]
     if not found:
         raise BridgeError(f"The story {project} / {feature} has no video to lay out.")
-    return [(str(Path(path).resolve()), a, b, step) for path, a, b, step in found]
+    return [(str(Path(c[0]).resolve()), *c[1:]) for c in found]
 
 
 def _record(root, project, feature, resolve_project, timeline, draft):
@@ -505,14 +507,14 @@ def lay(resolve, root, project, feature, idea="", picks=None, landscape=False, s
     items = {os.path.normcase(os.path.normpath(i.GetClipProperty("File Path"))): i
              for i in pool.ImportMedia(sorted({c[0] for c in clips})) or []}
     infos, tags = [], []
-    for n, (path, a, b, step) in enumerate(clips, 1):
+    for n, (path, a, b, step, sound) in enumerate(clips, 1):
         item = items.get(os.path.normcase(os.path.normpath(path)))
         fps = _fps(item.GetClipProperty("FPS")) if item else None
         if not fps:
             warnings.append(f"Resolve could not read {path}.")
             continue
         end = round(b * fps) if b is not None else int(item.GetClipProperty("Frames") or 0)
-        infos.append({"mediaPoolItem": item, "startFrame": round(a * fps), "endFrame": end})
+        infos.append({"mediaPoolItem": item, "startFrame": round(a * fps), "endFrame": end, **({} if sound else {"mediaType": 1})})
         tags.append(make_tag(step, f"{n:02}_{re.sub('[;=]', '_', Path(path).stem)}", "cut1"))
     if not infos:
         raise BridgeError("Resolve could not read any of the story's videos.")
@@ -558,6 +560,21 @@ def bit_rate(seconds):
     if kbps < MIN_KBPS:
         raise BridgeError(f"{seconds / 60:.0f} minutes is too long to look good under 100 MB; cut it shorter or post it elsewhere.")
     return kbps
+
+
+def _shrink(file, kbps):
+    """Encode a render again at a rate that fits the upload limit."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise BridgeError(f"The export is over the 100 MB upload limit and ffmpeg is not here to shrink it: {file}")
+    small = file.with_suffix(".small.mp4")
+    done = subprocess.run([ffmpeg, "-v", "error", "-y", "-i", str(file), "-c:v", "libx264", "-b:v", f"{kbps}k", "-maxrate", f"{kbps}k",
+                           "-bufsize", f"{2 * kbps}k", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", f"{AUDIO_KBPS}k",
+                           "-movflags", "+faststart", str(small)], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    if done.returncode:
+        small.unlink(missing_ok=True)
+        raise BridgeError(f"ffmpeg could not shrink the export: {done.stderr.strip()[-300:]}")
+    small.replace(file)
 
 
 def _running_since(pid, since):
@@ -640,7 +657,7 @@ def export(resolve, root, project, feature, platform, timeline=None):
     if rp.IsRenderingInProgress():
         raise BridgeError("Resolve is already rendering. Try again when it is done.")
     fps = _fps(tl.GetSetting("timelineFrameRate")) or STORY_FPS
-    kbps = bit_rate((tl.GetEndFrame() - tl.GetStartFrame()) / fps)
+    seconds = (tl.GetEndFrame() - tl.GetStartFrame()) / fps
     free, need = _free_gb(), 2 * EXPORT_GB + float(os.environ.get("KIONJO_KEEP_FREE_GB") or 8)
     if free is not None and free < need:
         raise BridgeError(f"Only {free:.1f} GB of memory is free; an export wants {need:.0f} GB. Close something and try again.")
@@ -656,7 +673,7 @@ def export(resolve, root, project, feature, platform, timeline=None):
         ready = rp.SetCurrentRenderFormatAndCodec("mp4", "H264") and rp.SetRenderSettings({
             "SelectAllFrames": True, "TargetDir": str(folder.resolve()), "CustomName": file.stem, "ExportVideo": True, "ExportAudio": True,
             "FormatWidth": int(tl.GetSetting("timelineResolutionWidth")), "FormatHeight": int(tl.GetSetting("timelineResolutionHeight")),
-            "VideoQuality": kbps, "AudioCodec": "aac", "NetworkOptimization": True})
+            "AudioCodec": "aac", "NetworkOptimization": True})  # no VideoQuality: Resolve 21.1.2 refuses every value
         job = rp.AddRenderJob() if ready else None
         if not job:
             raise BridgeError("Resolve did not accept the export settings.")
@@ -667,13 +684,15 @@ def export(resolve, root, project, feature, platform, timeline=None):
                 time.sleep(1)
         finally:
             rp.DeleteRenderJob(job)
-    if status.get("JobStatus") != "Complete" or not file.is_file():
-        raise BridgeError(f"The export did not finish: {status.get('Error') or status.get('JobStatus') or 'no file was written'}.")
+        if status.get("JobStatus") != "Complete" or not file.is_file():
+            raise BridgeError(f"The export did not finish: {status.get('Error') or status.get('JobStatus') or 'no file was written'}.")
+        if file.stat().st_size > kj.UPLOAD_LIMIT:
+            _shrink(file, bit_rate(seconds))
     size = file.stat().st_size
     if size > kj.UPLOAD_LIMIT:
         raise BridgeError(f"The export is {size / 1048576:.0f} MB, over the 100 MB upload limit: {file}")
     kj.change_card(root, project, feature, export=(platform, file.resolve()))
-    return {"file": file.resolve().as_posix(), "mb": round(size / 1048576, 1), "kbps": kbps, "timeline": tl.GetName()}
+    return {"file": file.resolve().as_posix(), "mb": round(size / 1048576, 1), "timeline": tl.GetName()}
 
 
 # ---------------------------------------------------------------------------------------------------- command line
@@ -702,7 +721,7 @@ def main(argv=None):
         else:
             p.add_argument("--idea", default="", help="a few words naming the idea, used in the timeline name")
         if verb == "lay":
-            p.add_argument("--picks", help="a JSON list of {path, in, out, step}, in film order, in seconds")
+            p.add_argument("--picks", help="a JSON list of {path, in, out, step, sound}, in film order, in seconds; sound false leaves it out")
             p.add_argument("--landscape", action="store_true", help="1920x1080 instead of 1080x1920")
             p.add_argument("--switch", action="store_true", help="open the story's project even if another one is open")
         else:
