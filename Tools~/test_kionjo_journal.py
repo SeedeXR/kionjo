@@ -97,6 +97,15 @@ class StepTests(Temp):
         self.assertEqual(("The ghost stops", "She stops.", "keep", "2026-12-22"),
                          (e["title"], e["achieved"], e["brief"], e["created"]))
 
+    def test_an_update_keeps_the_stage_and_takes_new_media_fields(self):
+        clip = {"path": "D:/a.mp4", "note": "first"}
+        kj.write_step(self.root, step(stage="complete", media=[clip]), "s9")
+        folder, _ = kj.write_step(self.root, {k: v for k, v in step(media=[{"path": "D:\\a.mp4", "inPoint": 3, "outPoint": 5}]).items()
+                                              if k != "stage"}, "s9")
+        e = kj.read_json(folder / "entry.json")
+        self.assertEqual("complete", e["stage"])
+        self.assertEqual([(3, 5, "first")], [(m["inPoint"], m["outPoint"], m["note"]) for m in e["media"]])
+
     def test_other_session_or_none_never_overwrites(self):
         folders = {kj.write_step(self.root, step(), session_id=s, today="2026-12-22")[0].name for s in ("s1", "s2", None, None)}
         self.assertEqual(4, len(folders))
@@ -191,6 +200,40 @@ class CardTests(Temp):
         card = self.change(post={"platform": "linkedin", "numbers": {"reactions": 4}})
         self.assertEqual([{"platform": "linkedin", "url": "https://example.org/p/1", "numbers": {"reactions": 4}}], card["posts"])
 
+    def test_a_new_project_name_takes_its_cards_along(self):
+        self.change(idea=("person", "Mine"), leave_out=["prices"])
+        folder = kj.card_path(self.root, "My Game", "ghost").with_suffix("")
+        (folder / "exports").mkdir(parents=True)
+        (folder / "exports" / "a.mp4").write_bytes(b"x")
+        self.change(export=("linkedin", folder / "exports" / "a.mp4"))
+        kj.add_project(self.root, "The Game", aliases=["My Game"])
+        card = kj.load_card(self.root, "The Game", "ghost")
+        self.assertEqual(("The Game", "Mine", ["prices"]), (card["project"], card["ideas"][0]["text"], card["leaveOut"]["items"]))
+        self.assertTrue(os.path.isfile(card["exports"]["linkedin"][0]))
+        self.assertEqual(1, len(list((self.root / "cards").glob("*.json"))))
+
+    def test_two_filled_cards_are_never_merged_silently(self):
+        self.change(idea=("person", "Mine"))
+        kj.change_card(self.root, "Other", "ghost", idea=("person", "Theirs"))
+        before = {p.name: p.read_bytes() for p in (self.root / "cards").glob("*.json")}
+        with self.assertRaisesRegex(kj.JournalError, "both have a card"):
+            kj.add_project(self.root, "Other", aliases=["My Game"])
+        self.assertEqual(before, {p.name: p.read_bytes() for p in (self.root / "cards").glob("*.json")})
+        self.assertNotIn("My Game", str(kj._projects(self.root)))
+
+    def test_changes_at_the_same_time_all_arrive(self):
+        tool = str(Path(kj.__file__))
+        runs = [subprocess.Popen([sys.executable, "-I", tool, "--journal", str(self.root), "card", "My Game", "ghost", "--idea-agent",
+                                  f"idea {n}"], stdout=subprocess.DEVNULL) for n in range(8)]
+        self.assertEqual([0] * 8, [r.wait(60) for r in runs])
+        self.assertEqual(8, len(kj.load_card(self.root, "My Game", "ghost")["ideas"]))
+        self.assertEqual([], list((self.root / "cards").glob("*.partial")))
+
+    def test_names_in_other_scripts_stay_apart(self):
+        paths = {kj.card_path(self.root, p, f) for p in ("東京", "Мой проект", "大阪 1", "東京 1") for f in ("愛", "動き")}
+        self.assertEqual(8, len(paths))
+        self.assertEqual(kj.card_path(self.root, "мой Проект", "愛"), kj.card_path(self.root, "Мой проект", "愛"))
+
     def test_numbers_from_the_command_line(self):
         run = lambda *a: kj.main(["--journal", str(self.root), "card", "My Game", "ghost", *a])
         self.assertEqual(0, run("--post", "linkedin", "https://example.org/p/1"))
@@ -260,6 +303,15 @@ class RepairTests(Temp):
         self.assertEqual(1, len(backups))
         self.assertEqual(before[a], (backups[0] / a.name / "entry.json").read_bytes())
         self.assertEqual([], kj.repair(self.root, {"projects": {}, "entries": {}}))
+
+    def test_cards_follow_renamed_steps_and_lists_are_reported(self):
+        self.raw("2026-01-01-a", json.dumps({"title": "A", "project": "P", "feature": "old"}))
+        self.raw("2026-01-02-b", "[1]")
+        kj.change_card(self.root, "P", "old", idea=("person", "Mine"))
+        changes = kj.repair(self.root, {"entries": {"2026-01-01-a": {"project": "Q", "feature": "new"}}}, apply=True)
+        self.assertEqual("Mine", kj.load_card(self.root, "Q", "new")["ideas"][0]["text"])
+        self.assertTrue(any("2026-01-02-b: cannot be fixed" in c for c in changes))
+        self.assertIsInstance(kj.propose(self.root), dict)
 
     def test_propose(self):
         self.raw("2026-01-01-a", json.dumps({"title": "A"}))

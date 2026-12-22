@@ -294,17 +294,18 @@ first idea to the post and its numbers. It works from any tool, not only Unity. 
 
 ```
 python -I "<kionjo package>/Tools~/kionjo_journal.py" <verb>     (--journal <folder> goes before the verb)
-  projects                                   the project names to choose from; step PROJECT names must be one of them
-  step - [--new-project]                     write a step from JSON on stdin; the same session, project and feature
+  projects [--add NAME --alias OTHER]        the project names to choose from; a new one is accepted with a warning
+  step -                                     write a step from JSON on stdin; the same session, project and feature
                                              updates its step instead of adding one
-  stories [--digest]                         what is open, with the story closest to done first
+  stories [--digest YYYY-MM]                 every story, last worked on first; the digest gathers a month's skipped ones
   card <project> <feature> [--idea-person TEXT] [--idea-agent TEXT] [--fact CLAIM URL] [--qualifies RULE WHY] [--leave-out ITEM]
                            [--platforms P ...] [--use N] ... (card --help lists the rest)
   refs <project> <feature> [-]               set the ranked references from JSON on stdin; without -, show them
   refs                                       every reference borrowed from so far, and how its post did
   check <project> <feature>                  what the post still misses
   pending                                    sessions that ended without a step
-  repair --propose map.json | --mapping map.json [--apply]
+  repair --propose > map.json                a mapping to fill in; then repair --mapping map.json, and --apply once the
+                                             person has read what it would change
 python -I "<kionjo package>/Tools~/kionjo_resolve.py" <verb>
   lay <project> <feature> [--picks picks.json] [--idea "..."] [--landscape]
   answer <project> <feature> [--timeline NAME] [--idea "..."]

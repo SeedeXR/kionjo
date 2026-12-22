@@ -65,6 +65,13 @@ class MeasureTests(Temp):
                         use("Write", file_path="C:\\J\\2026-01-01-a\\entry.json")):
             self.assertEqual(1, kh.measure(self.transcript(EDIT, EDIT, written, EDIT))["sinceStep"])
 
+    def test_a_step_that_failed_does_not_count(self):
+        tried = use("Bash", command="python kionjo_journal.py step -")
+        tried["message"]["content"][0]["id"] = "t1"
+        for is_error, left in ((True, 3), (False, 1)):
+            answer = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": is_error}]}}
+            self.assertEqual(left, kh.measure(self.transcript(EDIT, EDIT, tried, answer, EDIT))["sinceStep"])
+
     def test_reading_about_steps_is_not_writing_one(self):
         m = kh.measure(self.transcript(EDIT, use("Bash", command="python kionjo_journal.py stories"),
                                        use("Bash", command="cat J/x/entry.json"), EDIT))
@@ -118,6 +125,10 @@ class HookTests(Temp):
         self.assertIsNone(kh.on_start({"session_id": "s2", "cwd": str(self.dir)}, self.root))
         self.assertEqual([], list(self.root.glob("pending/*.json")))
 
+    def test_the_note_belongs_to_the_folder_the_session_began_in(self):
+        kh.on_end(self.event({**EDIT, "cwd": "D:/game"}, *[{**EDIT, "cwd": "D:/game/sub"}] * 30, cwd="D:/game/sub"), self.root)
+        self.assertIsNotNone(kh.on_start({"cwd": "D:/game"}, self.root))
+
     def test_a_step_clears_the_note(self):
         kh.on_end(self.event(*[EDIT] * 12), self.root)
         f = self.dir / "step.json"
@@ -151,6 +162,15 @@ class InstallTests(Temp):
         self.assertEqual("node mine.js", once["hooks"]["SessionStart"][0]["hooks"][0]["command"])
         self.assertEqual({"SessionStart", "SessionEnd", "Stop"}, set(once["hooks"]))
         self.assertEqual(theirs, kj.read_json(next(self.dir.glob("settings.json.backup-*"))))
+
+    def test_install_keeps_a_hook_that_shares_our_group(self):
+        path = self.dir / "settings.json"
+        path.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "my-own-notify"},
+                                                                  {"type": "command", "command": "python kionjo_hooks.py stop"}]}]}}))
+        kh.install(path, apply=True)
+        commands = [h["command"] for g in kj.read_json(path)["hooks"]["Stop"] for h in g["hooks"]]
+        self.assertEqual(2, len(commands))
+        self.assertIn("my-own-notify", commands)
 
     def test_install_refuses_unreadable_settings(self):
         settings = self.dir / "settings.json"

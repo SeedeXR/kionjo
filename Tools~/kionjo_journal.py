@@ -15,13 +15,17 @@ project and feature, plus one card in <journal>/cards/. Stdlib only; runs under 
 Design: Documentation~/Design/Kionjo-Stories-Design.md.
 """
 import argparse
+import contextlib
 import datetime
 import difflib
+import functools
+import hashlib
 import json
 import os
 import re
 import shutil
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -53,13 +57,70 @@ def write_json(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_name(f"{path.name}.{os.getpid()}.partial")
     partial.write_text(json.dumps(data, indent=4, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
-    os.replace(partial, path)
+    for attempt in range(20):
+        try:
+            return os.replace(partial, path)
+        except PermissionError:  # Windows refuses while someone has the file open to read it
+            time.sleep(0.05)
+    partial.unlink(missing_ok=True)
+    raise JournalError(f"{path} is held open by another program; nothing was written.")
+
+
+_held = {}
+
+
+@contextlib.contextmanager
+def locked(root):
+    """One change to the journal at a time across sessions. The system frees the lock if its holder dies."""
+    root = Path(root).resolve()
+    if _held.get(root):
+        yield
+        return
+    root.mkdir(parents=True, exist_ok=True)
+    with open(root / ".lock", "a+b") as f:
+        for _ in range(300):
+            try:
+                f.seek(0)
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                time.sleep(0.05)
+        else:
+            raise JournalError("Another session is still changing the journal. Try again in a moment.")
+        _held[root] = True
+        try:
+            yield
+        finally:
+            del _held[root]
+            if os.name == "nt":
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def _one_at_a_time(change):
+    @functools.wraps(change)
+    def wrapper(root, *args, **kwargs):
+        with locked(root):
+            return change(root, *args, **kwargs)
+    return wrapper
 
 
 def slug(text):
     """The folder name Kionjo gives a title in Unity (KionjoJournal.Slug)."""
     s = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")[:48].rstrip("-")
     return s or "entry"
+
+
+def key(text):
+    """What makes two project or feature names the same. The slug, told apart by a hash when it drops letters."""
+    text = (text or "").strip().casefold()
+    lost = "".join(c for c in text if c.isalnum() and not c.isascii())
+    return f"{slug(text)}-{hashlib.sha1(text.encode()).hexdigest()[:8]}" if lost else slug(text)
 
 
 def _today():
@@ -75,33 +136,41 @@ def _projects(root):
 
 def resolve_project(root, name):
     """(the project's own spelling, whether the person confirmed it, the closest known names)."""
-    projects, key = _projects(root), slug(name)
+    projects, wanted = _projects(root), key(name)
     for p in projects:
-        if key in {slug(n) for n in [p["name"], *p.get("aliases", [])]}:
+        if wanted in {key(n) for n in [p["name"], *p.get("aliases", [])]}:
             return p["name"], bool(p.get("confirmed")), _closest(projects, p["name"])
     return name.strip(), False, _closest(projects, name)
 
 
 def _closest(projects, name):
-    key = slug(name)
-    return [p["name"] for p in projects if p.get("confirmed") and slug(p["name"]) != key and _alike(key, slug(p["name"]))]
+    mine = key(name)
+    return [p["name"] for p in projects if p.get("confirmed") and key(p["name"]) != mine and _alike(mine, key(p["name"]))]
 
 
 def _alike(a, b):
     return a in b or b in a or difflib.SequenceMatcher(None, a, b).ratio() >= 0.75
 
 
+@_one_at_a_time
 def add_project(root, name, aliases=(), confirmed=True):
-    """Confirm a project name; the aliases stop being projects of their own."""
-    taken = {slug(name), *map(slug, aliases)}
+    """Confirm a project name; the aliases stop being projects of their own and their cards move along."""
+    path = Path(root) / "projects.json"
+    before = _projects(root)
+    taken = {key(name), *map(key, aliases)}
     projects, merged = [], set(aliases)
     for p in _projects(root):
-        if slug(p["name"]) in taken:
+        if key(p["name"]) in taken:
             merged |= {p["name"], *p.get("aliases", [])}
         else:
             projects.append(p)
-    projects.append({"name": name, "aliases": sorted(a for a in merged if slug(a) != slug(name)), "confirmed": confirmed})
-    write_json(Path(root) / "projects.json", {"projects": sorted(projects, key=lambda p: p["name"].lower())})
+    projects.append({"name": name, "aliases": sorted(a for a in merged if key(a) != key(name)), "confirmed": confirmed})
+    write_json(path, {"projects": sorted(projects, key=lambda p: p["name"].lower())})
+    try:
+        _settle_cards(root)
+    except JournalError:
+        write_json(path, {"projects": before})
+        raise
 
 
 # --------------------------------------------------------------------------------------------------------- steps
@@ -129,7 +198,7 @@ def step_date(e):
 
 
 def _story_of(root, project, feature):
-    return slug(resolve_project(root, project or "")[0]), slug(feature or "")
+    return key(resolve_project(root, project or "")[0]), key(feature)
 
 
 def story_steps(root, project, feature):
@@ -149,12 +218,24 @@ def _media(items):
     return out
 
 
+def _merge_media(old, given):
+    """The step's media with what is given now: a known path takes the new fields, a new path is added."""
+    out = {m["path"]: m for m in _media(old)}
+    for raw, full in zip(given or [], _media(given)):
+        if full["path"] in out:
+            out[full["path"]].update({k: v for k, v in raw.items() if k != "path"} if isinstance(raw, dict) else {})
+        else:
+            out[full["path"]] = full
+    return list(out.values())
+
+
 def _save_step(e):
     folder = e.pop("_folder")
     write_json(Path(folder) / "entry.json", e)
     return Path(folder)
 
 
+@_one_at_a_time
 def write_step(root, step, session_id=None, measured=None, today=None):
     """Write a step, or update the one this session already wrote for the feature. Returns (folder, warnings)."""
     root, warnings = Path(root), []
@@ -164,10 +245,11 @@ def write_step(root, step, session_id=None, measured=None, today=None):
     missing = [f for f in ("project", "feature", "title") if not str(step.get(f) or "").strip()]
     if missing:
         raise JournalError(f"The step needs {', '.join(missing)}.")
-    if step.setdefault("stage", "build") not in STAGES:
+    if step.get("stage") and step["stage"] not in STAGES:
         raise JournalError(f"stage must be one of {', '.join(STAGES)}.")
     step["status"] = "Draft"  # only the person marks a step Posted, in Kionjo
-    step["media"] = _media(step.get("media"))
+    given = step.get("media")
+    step["media"] = _media(given)
     warnings += [f"Not found: {m['path']}" for m in step["media"] if not os.path.exists(m["path"])]
 
     name, confirmed, closest = resolve_project(root, step["project"])
@@ -179,12 +261,11 @@ def write_step(root, step, session_id=None, measured=None, today=None):
         warnings.append(f"{name} is a new project name, not confirmed by the person yet.{hint}")
 
     story = story_steps(root, name, step["feature"])
+    moved_from = []
     mine = [e for e in story if session_id and (e.get("session") or {}).get("id") == session_id]
     if mine:
         e = mine[-1]
-        media = e.get("media") or []
-        known = {m["path"] for m in _media(media)}
-        step["media"] = _media(media) + [m for m in step["media"] if m["path"] not in known]
+        step["media"] = _merge_media(e.get("media"), given)
         old = e.get("decisions") or []
         step["decisions"] = old + [d for d in step.get("decisions") or [] if d not in old]
         captures = e.get("captures") or []
@@ -202,28 +283,32 @@ def write_step(root, step, session_id=None, measured=None, today=None):
                 break
             except FileExistsError:
                 n += 1
-        e = {**step, "id": uuid.uuid4().hex, "created": day, "_folder": str(folder)}
-        e["captures"] = list(step.get("captures") or []) + _take_pending(story, folder.name)
+        e = {**step, "stage": step.get("stage") or "build", "id": uuid.uuid4().hex, "created": day, "_folder": str(folder)}
+        moved, moved_from = _take_pending(story, folder.name)
+        e["captures"] = list(step.get("captures") or []) + moved
     if session_id:
         e["session"] = {**(e.get("session") or {}), "id": session_id, **(measured or {})}
     feature, title = e["feature"], e["title"]
     folder = _save_step(e)
+    for older in moved_from:  # only once the new step holds them
+        _save_step(older)
     if not card_path(root, name, feature).exists():
         change_card(root, name, feature, title=title)
     return folder, warnings
 
 
 def _take_pending(older, new_name):
-    """Kionjo drops an older step's pending captures once a newer step of the feature exists: move them over first."""
-    moved = []
+    """Kionjo drops an older step's pending captures once a newer step of the feature exists: move them over. Returns
+    (the captures, the older steps to save)."""
+    moved, changed = [], []
     for e in older:
         pending = [c for c in e.get("captures") or [] if c.get("state") == "pending"]
         if pending:
             moved += [dict(c) for c in pending]
             for c in pending:
                 c.update(state="dropped", reason=f"Moved to {new_name}.")
-            _save_step(e)
-    return moved
+            changed.append(e)
+    return moved, changed
 
 
 # --------------------------------------------------------------------------------------------------------- cards
@@ -247,6 +332,41 @@ def save_card(root, card):
     write_json(card_path(root, card["project"], card["feature"]), card)
 
 
+def _is_blank(card):
+    return not any(card.get(k) for k in ("ideas", "references", "facts", "qualifies", "platforms", "timelines", "exports", "posts")) \
+        and not card["leaveOut"]["items"]
+
+
+def _settle_cards(root):
+    """Move every card, with its folder, to where its project and feature now belong. Changes nothing when two cards
+    with work in them would become one: only the person can say which holds."""
+    moves, there = [], {}
+    for path in sorted((Path(root) / "cards").glob("*.json")):
+        card = read_json(path)
+        there.setdefault(card_path(root, card["project"], card["feature"]), []).append((path, card))
+    for new, cards in there.items():
+        filled = [c for c in cards if not _is_blank(c[1]) or c[0].with_suffix("").exists()]
+        if len(filled) > 1:
+            raise JournalError(f"{' and '.join(p.stem for p, _ in filled)} both have a card with work in it. Move what you want to keep "
+                               "into one, delete the other, then try again.")
+        keep = (filled or cards)[0]
+        if keep[0] != new or len(cards) > 1:
+            moves.append((new, keep, cards))
+    for new, (path, card), cards in moves:
+        old_dir, new_dir = path.with_suffix(""), new.with_suffix("")
+        if old_dir != new_dir and old_dir.exists():
+            os.rename(old_dir, new_dir)
+            for platform, files in card["exports"].items():
+                for prefix in {old_dir.as_posix(), old_dir.resolve().as_posix()}:
+                    files = [new_dir.resolve().as_posix() + f[len(prefix):] if f.startswith(prefix + "/") else f for f in files]
+                card["exports"][platform] = files
+        card["project"] = resolve_project(root, card["project"])[0]
+        write_json(new, card)
+        for other, _ in cards:
+            if other != new:
+                other.unlink()
+
+
 def _is_link(url):
     return bool(re.match(r"https?://\S+$", url or ""))
 
@@ -268,6 +388,7 @@ def _reference(r):
     return {k: r[k] for k in ("kind", "who", "url", "why", "borrow", "seen")} | {"when": _today(), "use": False}
 
 
+@_one_at_a_time
 def change_card(root, project, feature, title=None, kind=None, idea=None, references=None, use=None, fact=None,
                 qualifies=None, leave_out=None, reviewed=False, platforms=None, export=None, post=None, status=None,
                 skip_reason=None):
@@ -429,22 +550,29 @@ def propose(root):
             e, _ = fix_json((folder / "entry.json").read_text(encoding="utf-8-sig"))
         except ValueError:
             continue
+        if not isinstance(e, dict):
+            continue
         if e.get("project"):
             names.add(e["project"])
         if not e.get("project") or not e.get("feature"):
             entries[folder.name] = {"project": e.get("project") or "", "feature": e.get("feature") or "",
                                     "about": (e.get("title") or e.get("making") or "")[:120]}
     ordered = sorted(names)
-    alike = [[a, b] for i, a in enumerate(ordered) for b in ordered[i + 1:] if _alike(slug(a), slug(b))]
+    alike = [[a, b] for i, a in enumerate(ordered) for b in ordered[i + 1:] if _alike(key(a), key(b))]
     return {"projects": {}, "confirm": [], "alike": alike, "entries": entries}
 
 
 def repair(root, mapping, apply=False):
+    with locked(root) if apply else contextlib.nullcontext():
+        return _repair(root, mapping, apply)
+
+
+def _repair(root, mapping, apply):
     """Fix broken files, project names and missing features. Returns the changes; writes them only with apply, after
     copying the whole journal beside itself."""
     root = Path(root)
-    changes, writes = [], []
-    renames = {slug(old): new for old, new in (mapping.get("projects") or {}).items()}
+    changes, writes, features = [], [], {}
+    renames = {key(old): new for old, new in (mapping.get("projects") or {}).items()}
     wanted = dict(mapping.get("entries") or {})
     for folder in sorted(p for p in root.iterdir() if (p / "entry.json").exists()):
         raw = (folder / "entry.json").read_bytes()
@@ -453,6 +581,8 @@ def repair(root, mapping, apply=False):
             notes.append("byte order mark removed")
         try:
             e, how = fix_json(raw.decode("utf-8-sig"))
+            if not isinstance(e, dict):
+                raise ValueError("not an object")
         except ValueError as err:
             changes.append(f"{folder.name}: cannot be fixed automatically ({err})")
             wanted.pop(folder.name, None)
@@ -460,25 +590,36 @@ def repair(root, mapping, apply=False):
         if how:
             notes.append(f"{how} fixed, the file is readable again")
         given = wanted.pop(folder.name, {})
+        old = e.get("project"), e.get("feature")
         for field in ("project", "feature"):
             value = given.get(field) or e.get(field) or ""
-            if field == "project" and slug(value) in renames and value:
-                value = renames[slug(value)]
+            if field == "project" and key(value) in renames and value:
+                value = renames[key(value)]
             if value and value != e.get(field):
                 notes.append(f"{field}: {e.get(field) or '(none)'} -> {value}")
                 e[field] = value
+        if all(old):
+            features.setdefault(_story_of(root, *old), set()).add((e["project"], e["feature"]))
         if notes:
             changes.append(f"{folder.name}: " + "; ".join(notes))
             writes.append((folder / "entry.json", e))
     changes += [f"{name}: in the mapping but not in the journal" for name in wanted]
     if apply and (writes or renames or mapping.get("confirm")):
-        shutil.copytree(root, root.with_name(f"{root.name}-backup-{datetime.datetime.now():%Y%m%d-%H%M%S}"))
+        shutil.copytree(root, root.with_name(f"{root.name}-backup-{datetime.datetime.now():%Y%m%d-%H%M%S}"),
+                        ignore=shutil.ignore_patterns(".lock"))
+        for path in (root / "cards").glob("*.json"):  # a card follows its steps when they all went to one story
+            card = read_json(path)
+            went = features.get(_story_of(root, card["project"], card["feature"]), set())
+            if len({(key(p), key(f)) for p, f in went}) == 1:
+                card["project"], card["feature"] = next(iter(went))
+                write_json(path, card)
         for path, e in writes:
             write_json(path, e)
         for name in mapping.get("confirm") or []:
             add_project(root, name)
         for old, new in (mapping.get("projects") or {}).items():
             add_project(root, new, aliases=[old])
+        _settle_cards(root)
     return changes
 
 

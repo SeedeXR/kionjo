@@ -613,6 +613,41 @@ class StoryTests(unittest.TestCase):
         self.assertEqual(("B my cut", before), (theirs.GetName(), kr.fingerprint(kr.read_timeline(theirs))))
         self.assertEqual(2, len(kj.load_card(self.root, "My Game", "ghost")["timelines"]))
 
+    def test_a_clip_resolve_refuses_does_not_shift_the_tags(self):
+        (self.dir / "b.mp4").write_bytes(b"x")
+        lay_all = self.project.pool.AppendToTimeline
+        self.project.pool.AppendToTimeline = lambda infos: lay_all([i for i in infos if "eye" not in i["mediaPoolItem"].path])
+        self.lay(picks=[{"path": str(self.dir / n), "in": 0, "out": 1} for n in ("a.mp4", "eye.mp4", "b.mp4")])
+        labels = [kr.parse_tag(i.markers[0]["customData"])["label"] for i in self.project.timelines[0].tracks["video"][0]]
+        self.assertEqual(["01_a", "03_b"], labels)
+
+    def test_stories_with_one_title_stay_apart(self):
+        self.lay()
+        kj.change_card(self.root, "My Game", "other", title="Ghost story")
+        with self.assertRaisesRegex(kr.BridgeError, "belongs to the story my-game--ghost"):
+            kr.export(self.resolve, self.root, "My Game", "other", "linkedin")
+        with self.assertRaisesRegex(kr.BridgeError, "another title"):
+            kr.lay(self.resolve, self.root, "My Game", "other", picks=[{"path": str(self.dir / "a.mp4"), "in": 0, "out": 1}])
+        kj.change_card(self.root, "My Game", "ghost", title="Renamed later")
+        self.assertTrue(kr.export(self.resolve, self.root, "My Game", "ghost", "linkedin")["file"])
+
+    def test_pull_of_a_story_refuses_another_project(self):
+        self.lay()
+        client = FakeResolve(StoryProject("Client", [StoryTimeline(name="theirs")]))
+        with mock.patch.object(kr, "connect", return_value=client):
+            self.assertEqual(1, kr.main(["pull", "--story", "My Game", "ghost", "--journal", str(self.root)]))
+        self.assertFalse((kr.story_dir(self.root, "My Game", "ghost") / "cut" / "from-resolve").exists())
+
+    def test_interrupted_export_stops_the_render(self):
+        self.lay()
+        calls = []
+        self.project.IsRenderingInProgress = lambda: bool(self.project.render.get("CustomName")) and not calls
+        self.project.StopRendering = lambda: calls.append("stopped")
+        self.project.GetRenderJobStatus = mock.Mock(side_effect=KeyboardInterrupt)
+        with self.assertRaises(KeyboardInterrupt):
+            kr.export(self.resolve, self.root, "My Game", "ghost", "linkedin")
+        self.assertEqual(["stopped"], calls)
+
     def test_bit_rate_fits_the_limit(self):
         for seconds in (5, 60, 180, 420):
             total = (kr.bit_rate(seconds) + kr.AUDIO_KBPS) * 1000 / 8 * seconds

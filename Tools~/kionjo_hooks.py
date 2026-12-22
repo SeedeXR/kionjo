@@ -56,7 +56,8 @@ def _action(name, given):
 
 def measure(transcript):
     """Minutes at work, the person's prompts, edits, actions per tool, and the actions since the last step written."""
-    out, times = {"minutes": 0, "prompts": 0, "edits": 0, "tools": {}, "sinceStep": 0}, []
+    out, times = {"minutes": 0, "prompts": 0, "edits": 0, "tools": {}, "sinceStep": 0, "cwd": ""}, []
+    trying = {}  # a step being written: the actions it would cover, given back when the command fails
     with open(transcript, encoding="utf-8", errors="replace") as lines:
         for line in lines:
             if '"type":"assistant"' not in line and '"type":"user"' not in line and '"type": "' not in line:
@@ -66,11 +67,15 @@ def measure(transcript):
                 kind = entry["type"]
                 if kind not in ("user", "assistant") or entry.get("isSidechain"):
                     continue
+                out["cwd"] = out["cwd"] or entry.get("cwd") or ""
                 if entry.get("timestamp"):
                     times.append(datetime.datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).timestamp())
                 content = entry["message"]["content"]
                 blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
                 if kind == "user":
+                    for b in blocks:
+                        if b.get("type") == "tool_result" and b.get("is_error"):
+                            out["sinceStep"] += trying.pop(b.get("tool_use_id"), 0)
                     texts = [b["text"].lstrip() for b in blocks if b.get("type") == "text"]
                     if texts and not entry.get("isMeta") and not all(t.startswith(NOT_PROMPTS) or not t for t in texts):
                         out["prompts"] += 1
@@ -80,6 +85,7 @@ def measure(transcript):
                         continue
                     work, step = _action(b.get("name") or "", b.get("input") or {})
                     if step:
+                        trying[b.get("id")] = out["sinceStep"]
                         out["sinceStep"] = 0
                     elif work:
                         out["sinceStep"] += 1
@@ -102,6 +108,7 @@ def measure_session(session_id):
         return None
     if measured:
         measured.pop("sinceStep")
+        measured.pop("cwd")
     return measured
 
 
@@ -116,8 +123,8 @@ def _threshold():
 
 def _unrecorded(event):
     path = event.get("transcript_path")
-    work = measure(path)["sinceStep"] if path and os.path.isfile(path) else 0
-    return work if work >= _threshold() else 0
+    seen = measure(path) if path and os.path.isfile(path) else None
+    return seen if seen and seen["sinceStep"] >= _threshold() else None
 
 
 def _tool():
@@ -133,6 +140,7 @@ def on_stop(event, root):
         return None
     asked.parent.mkdir(parents=True, exist_ok=True)
     asked.touch()
+    work = work["sinceStep"]
     return {"decision": "block", "reason":
             f"Kionjo journal: this session has made about {work} changes and written no step for them. If something here is "
             "worth keeping (progress, a decision, something tried and rejected and why), write one step now, briefly:\n"
@@ -151,8 +159,8 @@ def on_end(event, root):
     work = _unrecorded(event)
     if work:
         kj.write_json(pending / f"{name}.json", {
-            "session": event["session_id"], "cwd": event.get("cwd") or "", "transcript": event["transcript_path"],
-            "closed": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "work": work})
+            "session": event["session_id"], "cwd": work["cwd"] or event.get("cwd") or "", "transcript": event["transcript_path"],
+            "closed": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "work": work["sinceStep"]})
 
 
 def _same_folder(a, b):
@@ -194,7 +202,11 @@ def install(settings_path, apply=False):
         ours[event] = {**extra, "hooks": [{"type": "command", "command": f'{python} -I "{script}" {verb}; exit 0', "timeout": 30}]}
     hooks = settings.setdefault("hooks", {})
     for event, group in ours.items():
-        kept = [g for g in hooks.get(event, []) if not any("kionjo_hooks.py" in (h.get("command") or "") for h in g.get("hooks", []))]
+        kept = []
+        for g in hooks.get(event, []):
+            theirs = [h for h in g.get("hooks", []) if "kionjo_hooks.py" not in (h.get("command") or "")]
+            if theirs or not g.get("hooks"):
+                kept.append({**g, "hooks": theirs} if "hooks" in g else g)
         hooks[event] = kept + [group]
     if apply:
         if settings_path.exists():

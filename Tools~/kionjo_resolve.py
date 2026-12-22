@@ -471,6 +471,11 @@ def _story_clips(root, project, feature, picks, warnings):
 
 def _record(root, project, feature, resolve_project, timeline, draft):
     """Remember a timeline Kionjo made as it is now: in the story's ledger, for pull's diff, and on its card."""
+    with kj.locked(root):
+        return _record_locked(root, project, feature, resolve_project, timeline, draft)
+
+
+def _record_locked(root, project, feature, resolve_project, timeline, draft):
     folder = story_dir(root, project, feature)
     ledger = _read_ledger(folder)
     as_read, segments, frames = read_timeline(timeline), [], {}
@@ -498,7 +503,11 @@ def lay(resolve, root, project, feature, idea="", picks=None, landscape=False, s
     warnings = []
     clips = _story_clips(root, project, feature, picks, warnings)
     _read_ledger(story_dir(root, project, feature))  # before touching Resolve: a bad ledger must not leave a stray timeline
-    rp = _open_project(resolve, kj.load_card(root, project, feature)["title"], switch)
+    card = kj.load_card(root, project, feature)
+    rp = _open_project(resolve, _project_name(card), switch)
+    if rp.GetTimelineCount() and not card["timelines"]:
+        raise BridgeError(f"Resolve already has a project called {rp.GetName()} that this story did not make. "
+                          "Give the story another title (card --title), then try again.")
     if not rp.GetTimelineCount():
         rp.SetSetting("timelineFrameRate", str(STORY_FPS))  # Resolve fixes the rate with the first timeline
     pool = rp.GetMediaPool()
@@ -530,16 +539,32 @@ def lay(resolve, root, project, feature, idea="", picks=None, landscape=False, s
     laid = sorted(timeline.GetItemListInTrack("video", 1) or [], key=lambda i: i.GetStart())
     if len(laid) != len(infos):
         warnings.append(f"Resolve laid out {len(laid)} of {len(infos)} clips.")
-    for item, tag in zip(laid, tags):
-        item.AddMarker(0, TAG_COLOR, TAG_NAME, "", 1, tag)
+    left = list(zip(infos, tags))
+    for item in laid:  # by source and in point: Resolve may have refused a clip in between
+        source = item.GetMediaPoolItem().GetClipProperty("File Path")
+        pair = next((p for p in left if p[0]["mediaPoolItem"].GetClipProperty("File Path") == source
+                     and abs(p[0]["startFrame"] - item.GetSourceStartFrame()) <= 1), None)
+        if pair:
+            left.remove(pair)
+            item.AddMarker(0, TAG_COLOR, TAG_NAME, "", 1, pair[1])
     return dict(_record(root, project, feature, rp, timeline, "cut1"), warnings=warnings)
 
 
+def _project_name(card):
+    """The Resolve project a story lives in: where its timelines were made, else named after its title."""
+    return card["timelines"][-1]["project"] if card["timelines"] else card["title"]
+
+
 def _story_timeline(resolve, root, project, feature, name):
+    """(the open project, the timeline), refusing another project and a timeline Kionjo made for another story."""
     rp, timeline = _find_timeline(resolve, name)
-    title = kj.load_card(root, project, feature)["title"]
-    if rp.GetName() != title:
-        raise BridgeError(f"Resolve has {rp.GetName()} open; this story is in the project {title}.")
+    card = kj.load_card(root, project, feature)
+    if rp.GetName() != _project_name(card):
+        raise BridgeError(f"Resolve has {rp.GetName()} open; this story is in the project {_project_name(card)}.")
+    mine = kj.card_path(root, project, feature)
+    for path in (Path(root) / "cards").glob("*.json"):
+        if path != mine and timeline.GetUniqueId() in {t["uid"] for t in kj.read_json(path)["timelines"]}:
+            raise BridgeError(f"{timeline.GetName()} belongs to the story {path.stem}.")
     return rp, timeline
 
 
@@ -683,6 +708,8 @@ def export(resolve, root, project, feature, platform, timeline=None):
             while (status := rp.GetRenderJobStatus(job) or {}).get("JobStatus") in ("Ready", "Rendering"):
                 time.sleep(1)
         finally:
+            if rp.IsRenderingInProgress():  # interrupted: do not free the lock with the render still going
+                rp.StopRendering()
             rp.DeleteRenderJob(job)
         if status.get("JobStatus") != "Complete" or not file.is_file():
             raise BridgeError(f"The export did not finish: {status.get('Error') or status.get('JobStatus') or 'no file was written'}.")
@@ -698,6 +725,9 @@ def export(resolve, root, project, feature, platform, timeline=None):
 # ---------------------------------------------------------------------------------------------------- command line
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(prog="kionjo_resolve", description=__doc__.split("\n\n")[0])
     verbs = parser.add_subparsers(dest="verb", required=True)
     p = verbs.add_parser("push", help="lay out a Kionjo draft as a new timeline")
@@ -747,7 +777,10 @@ def main(argv=None):
                 out = export(resolve, root, args.project, args.feature, args.platform, args.timeline)
             print(json.dumps(out, indent=1, ensure_ascii=False))
         elif args.verb == "pull":
-            folder = story_dir(kj.journal_root(args.journal), *args.story) if args.story else args.kionjo
+            folder = args.kionjo
+            if args.story:
+                folder = story_dir(kj.journal_root(args.journal), *args.story)
+                _story_timeline(resolve, kj.journal_root(args.journal), *args.story, args.timeline)
             edit, lines, path = pull(resolve, folder, args.timeline)
             print(path)
             for warning in edit["warnings"]:
