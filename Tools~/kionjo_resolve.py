@@ -6,8 +6,14 @@
            with a diff against the plan Kionjo pushed
     notes  the person's markers and the clips they have selected
 
+For a journal story (kionjo_journal.py), from any tool and without a Kionjo draft:
+    lay     a new timeline from the story's videos, in step order, or from a list of picks
+    answer  a copy of a timeline, the person's or Kionjo's, for the agent to work in; the original is never touched
+    export  render a timeline small enough to upload, and put the file on the story's card
+    pull    with --story, reads a story's timeline back
+
 Needs DaVinci Resolve Studio running (scripting is Studio-only from 21.1). Stdlib only; runs under `python -I`.
-Design: Documentation~/Design/Kionjo-Resolve-Design.md. Measured on Resolve 21.1.2: an imported XML's clip in and
+Design: Documentation~/Design/Kionjo-Resolve-Design.md and Kionjo-Stories-Design.md. Measured on Resolve 21.1.2: an imported XML's clip in and
 out count at the sequence rate; GetSourceStartFrame/GetSourceEndFrame count in the source's own frames (end
 exclusive); the FPS clip property is the source rate.
 """
@@ -18,8 +24,12 @@ import json
 import os
 import re
 import sys
+import time
 from collections import Counter
 from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kionjo_journal as kj  # noqa: E402
 
 TAG_PREFIX = "kionjo:"
 TAG_COLOR = "Cream"
@@ -422,6 +432,250 @@ def notes(resolve):
     return {"timeline": edit["timeline"], "markers": edit["markers"], "selection": selection}
 
 
+# ---------------------------------------------------------------------------------------------------- stories
+
+VIDEO = {".mp4", ".mov", ".mkv", ".avi", ".m4v", ".webm", ".mxf"}
+STORY_FPS = 30
+AUDIO_KBPS = 192
+MAX_KBPS, MIN_KBPS = 16000, 1500  # above, no gain a platform keeps; below, 1080p falls apart
+EXPORT_GB = 3
+
+
+def story_dir(root, project, feature):
+    """Where a story's Resolve ledger, edits and exports live; pull takes it as its Kionjo folder."""
+    return kj.card_path(root, project, feature).with_suffix("")
+
+
+def _story_clips(root, project, feature, picks, warnings):
+    """[(path, in seconds, out seconds or None for the whole file, the step it is from)]"""
+    clips = []
+    if picks is not None:
+        for p in picks:
+            if not p["out"] > p["in"] >= 0:
+                raise BridgeError(f"The pick of {p['path']} must end after it starts ({p['in']} to {p['out']} s).")
+            clips.append((p["path"], p["in"], p["out"], p.get("step", "")))
+    else:
+        for e in kj.story_steps(root, project, feature):
+            for m in kj._media(e.get("media")):
+                if m["role"] != "still" and Path(m["path"]).suffix.lower() in VIDEO:
+                    whole = m["outPoint"] <= m["inPoint"]
+                    clips.append((m["path"], m["inPoint"], None if whole else m["outPoint"], Path(e["_folder"]).name))
+    found = [c for c in clips if os.path.isfile(c[0])]
+    warnings += [f"Not found: {c[0]}" for c in clips if c not in found]
+    if not found:
+        raise BridgeError(f"The story {project} / {feature} has no video to lay out.")
+    return [(str(Path(path).resolve()), a, b, step) for path, a, b, step in found]
+
+
+def _record(root, project, feature, resolve_project, timeline, draft):
+    """Remember a timeline Kionjo made as it is now: in the story's ledger, for pull's diff, and on its card."""
+    folder = story_dir(root, project, feature)
+    ledger = _read_ledger(folder)
+    as_read, segments, frames = read_timeline(timeline), [], {}
+    for n, c in enumerate((c for c in as_read["clips"] if c["track"] == "video" and c["kind"] == "media"), 1):
+        label = (c["tag"] or {}).get("label") or f"{n:02}_{c['name']}"
+        if label in frames:
+            label = f"{label}_{n:02}"
+        segments.append({"label": label, "shotId": (c["tag"] or {}).get("shot") or "", "source": c["source"],
+                         "sourceIn": c["inSeconds"], "duration": c["outSeconds"] - c["inSeconds"], "filmStart": c["filmStart"]})
+        frames[label] = [c["sourceIn"], c["sourceOut"]]
+    entry = {"project": resolve_project.GetName(), "timeline": timeline.GetName(), "uid": timeline.GetUniqueId(), "draft": draft,
+             "pushedAt": _now(), "fingerprint": fingerprint(as_read)}
+    ledger.append(dict(entry, sidecar={"segments": segments}, frames=frames))
+    kj.write_json(_ledger_path(folder), ledger)
+    card = kj.load_card(root, project, feature)
+    card["timelines"].append({"uid": entry["uid"], "name": entry["timeline"], "project": entry["project"], "made": entry["pushedAt"]})
+    if card["status"] == "open":
+        card["status"] = "making"
+    kj.save_card(root, card)
+    return entry
+
+
+def lay(resolve, root, project, feature, idea="", picks=None, landscape=False, switch=False):
+    """A new timeline from the story's videos, each clip tagged with its step. Returns the ledger entry and warnings."""
+    warnings = []
+    clips = _story_clips(root, project, feature, picks, warnings)
+    _read_ledger(story_dir(root, project, feature))  # before touching Resolve: a bad ledger must not leave a stray timeline
+    rp = _open_project(resolve, kj.load_card(root, project, feature)["title"], switch)
+    if not rp.GetTimelineCount():
+        rp.SetSetting("timelineFrameRate", str(STORY_FPS))  # Resolve fixes the rate with the first timeline
+    pool = rp.GetMediaPool()
+    name = timeline_name([t.GetName() for t in _timelines(rp)], "cut1", idea)
+    pool.SetCurrentFolder(_subfolder(pool, _subfolder(pool, pool.GetRootFolder(), "Kionjo"), name.split(" ")[1]))
+    items = {os.path.normcase(os.path.normpath(i.GetClipProperty("File Path"))): i
+             for i in pool.ImportMedia(sorted({c[0] for c in clips})) or []}
+    infos, tags = [], []
+    for n, (path, a, b, step) in enumerate(clips, 1):
+        item = items.get(os.path.normcase(os.path.normpath(path)))
+        fps = _fps(item.GetClipProperty("FPS")) if item else None
+        if not fps:
+            warnings.append(f"Resolve could not read {path}.")
+            continue
+        end = round(b * fps) if b is not None else int(item.GetClipProperty("Frames") or 0)
+        infos.append({"mediaPoolItem": item, "startFrame": round(a * fps), "endFrame": end})
+        tags.append(make_tag(step, f"{n:02}_{re.sub('[;=]', '_', Path(path).stem)}", "cut1"))
+    if not infos:
+        raise BridgeError("Resolve could not read any of the story's videos.")
+    timeline = pool.CreateEmptyTimeline(name)
+    if not timeline:
+        raise BridgeError(f"Resolve could not make the timeline {name}.")
+    width, height = (1920, 1080) if landscape else (1080, 1920)
+    timeline.SetSetting("useCustomSettings", "1")
+    timeline.SetSetting("timelineResolutionWidth", str(width))
+    timeline.SetSetting("timelineResolutionHeight", str(height))
+    rp.SetCurrentTimeline(timeline)
+    pool.AppendToTimeline(infos)
+    laid = sorted(timeline.GetItemListInTrack("video", 1) or [], key=lambda i: i.GetStart())
+    if len(laid) != len(infos):
+        warnings.append(f"Resolve laid out {len(laid)} of {len(infos)} clips.")
+    for item, tag in zip(laid, tags):
+        item.AddMarker(0, TAG_COLOR, TAG_NAME, "", 1, tag)
+    return dict(_record(root, project, feature, rp, timeline, "cut1"), warnings=warnings)
+
+
+def _story_timeline(resolve, root, project, feature, name):
+    rp, timeline = _find_timeline(resolve, name)
+    title = kj.load_card(root, project, feature)["title"]
+    if rp.GetName() != title:
+        raise BridgeError(f"Resolve has {rp.GetName()} open; this story is in the project {title}.")
+    return rp, timeline
+
+
+def answer(resolve, root, project, feature, timeline=None, idea=""):
+    """Duplicate a timeline (by name, else the current one) for the agent to work in, and make the copy current."""
+    _read_ledger(story_dir(root, project, feature))
+    rp, theirs = _story_timeline(resolve, root, project, feature, timeline)
+    copy = theirs.DuplicateTimeline(timeline_name([t.GetName() for t in _timelines(rp)], "cut1", idea))
+    if not copy:
+        raise BridgeError(f"Resolve could not duplicate {theirs.GetName()}.")
+    rp.SetCurrentTimeline(copy)
+    return dict(_record(root, project, feature, rp, copy, "cut1"), answers=theirs.GetName())
+
+
+def bit_rate(seconds):
+    """Video kb/s that keeps a film of this length under the upload limit with a tenth to spare."""
+    kbps = min(MAX_KBPS, int(kj.UPLOAD_LIMIT * 0.9 * 8 / max(seconds, 1) / 1000) - AUDIO_KBPS)
+    if kbps < MIN_KBPS:
+        raise BridgeError(f"{seconds / 60:.0f} minutes is too long to look good under 100 MB; cut it shorter or post it elsewhere.")
+    return kbps
+
+
+def _running_since(pid, since):
+    """Whether the process that took a lock still runs (not a later process that was given its number)."""
+    if not sys.platform.startswith("win"):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            pass
+        return True
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ctypes.get_last_error() == 5  # access denied: it exists and is someone else's
+    try:
+        handle = wintypes.HANDLE(handle)
+        code, times = wintypes.DWORD(), [wintypes.FILETIME() for _ in range(4)]
+        kernel.GetExitCodeProcess(handle, ctypes.byref(code))
+        if code.value != 259:  # STILL_ACTIVE
+            return False
+        kernel.GetProcessTimes(handle, *(ctypes.byref(t) for t in times))
+        started = ((times[0].dwHighDateTime << 32) + times[0].dwLowDateTime) / 1e7 - 11644473600
+        return started <= datetime.datetime.fromisoformat(since).timestamp() + 2
+    except ValueError:
+        return True  # an unreadable time: believe the lock
+    finally:
+        kernel.CloseHandle(handle)
+
+
+class HeavyLock:
+    """The machine-wide lock Kionjo takes for heavy work (Editor/Progress/HeavyLock.cs)."""
+
+    def __init__(self, owner, gb):
+        self.path = Path(os.environ.get("KIONJO_LOCKS") or Path.home() / ".kionjo") / "heavy.lock"
+        self.holder = {"owner": owner, "pid": os.getpid(), "gb": gb, "since": datetime.datetime.now().isoformat(timespec="seconds")}
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        for _ in range(2):
+            try:
+                with open(self.path, "x", encoding="utf-8") as f:
+                    json.dump(self.holder, f)
+                return self
+            except FileExistsError:
+                try:
+                    held = json.loads(self.path.read_text(encoding="utf-8-sig"))
+                    if _running_since(int(held["pid"]), held["since"]):
+                        raise BridgeError(f"Other heavy work is running: {held['owner']}. Try again when it is done.")
+                except (ValueError, KeyError, TypeError, FileNotFoundError):
+                    pass
+                self.path.unlink(missing_ok=True)
+        raise BridgeError("Another program took the heavy-work lock first. Try again when it is done.")
+
+    def __exit__(self, *_):
+        self.path.unlink(missing_ok=True)
+
+
+def _free_gb():
+    """Memory Windows can still promise, in GB; None elsewhere."""
+    if not sys.platform.startswith("win"):
+        return None
+    import ctypes
+
+    class Status(ctypes.Structure):
+        _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
+            (n, ctypes.c_ulonglong) for n in ("total", "free", "totalPage", "freePage", "totalVirtual", "freeVirtual", "extended")]
+    status = Status(length=ctypes.sizeof(Status))
+    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
+    return status.freePage / 1024 ** 3
+
+
+def export(resolve, root, project, feature, platform, timeline=None):
+    """Render a timeline (by name, else the current one) under the upload limit and put it on the card."""
+    rp, tl = _story_timeline(resolve, root, project, feature, timeline)
+    if rp.IsRenderingInProgress():
+        raise BridgeError("Resolve is already rendering. Try again when it is done.")
+    fps = _fps(tl.GetSetting("timelineFrameRate")) or STORY_FPS
+    kbps = bit_rate((tl.GetEndFrame() - tl.GetStartFrame()) / fps)
+    free, need = _free_gb(), 2 * EXPORT_GB + float(os.environ.get("KIONJO_KEEP_FREE_GB") or 8)
+    if free is not None and free < need:
+        raise BridgeError(f"Only {free:.1f} GB of memory is free; an export wants {need:.0f} GB. Close something and try again.")
+    platform = platform.lower()
+    folder = story_dir(root, project, feature) / "exports"
+    folder.mkdir(parents=True, exist_ok=True)
+    n = 1
+    while any(folder.glob(f"{kj.slug(platform)}-v{n:02}.*")):
+        n += 1
+    file = folder / f"{kj.slug(platform)}-v{n:02}.mp4"
+    with HeavyLock(f"Resolve export of {tl.GetName()}", EXPORT_GB):
+        rp.SetCurrentTimeline(tl)
+        ready = rp.SetCurrentRenderFormatAndCodec("mp4", "H264") and rp.SetRenderSettings({
+            "SelectAllFrames": True, "TargetDir": str(folder.resolve()), "CustomName": file.stem, "ExportVideo": True, "ExportAudio": True,
+            "FormatWidth": int(tl.GetSetting("timelineResolutionWidth")), "FormatHeight": int(tl.GetSetting("timelineResolutionHeight")),
+            "VideoQuality": kbps, "AudioCodec": "aac", "NetworkOptimization": True})
+        job = rp.AddRenderJob() if ready else None
+        if not job:
+            raise BridgeError("Resolve did not accept the export settings.")
+        try:
+            if not rp.StartRendering([job]):
+                raise BridgeError("Resolve did not start the export.")
+            while (status := rp.GetRenderJobStatus(job) or {}).get("JobStatus") in ("Ready", "Rendering"):
+                time.sleep(1)
+        finally:
+            rp.DeleteRenderJob(job)
+    if status.get("JobStatus") != "Complete" or not file.is_file():
+        raise BridgeError(f"The export did not finish: {status.get('Error') or status.get('JobStatus') or 'no file was written'}.")
+    size = file.stat().st_size
+    if size > kj.UPLOAD_LIMIT:
+        raise BridgeError(f"The export is {size / 1048576:.0f} MB, over the 100 MB upload limit: {file}")
+    kj.change_card(root, project, feature, export=(platform, file.resolve()))
+    return {"file": file.resolve().as_posix(), "mb": round(size / 1048576, 1), "kbps": kbps, "timeline": tl.GetName()}
+
+
 # ---------------------------------------------------------------------------------------------------- command line
 
 def main(argv=None):
@@ -434,7 +688,25 @@ def main(argv=None):
     p = verbs.add_parser("pull", help="read a timeline back as an edit file and a diff")
     p.add_argument("--timeline", help="timeline name (default: the current timeline)")
     p.add_argument("--kionjo", default="Kionjo", help="the project's Kionjo folder (default: ./Kionjo)")
+    p.add_argument("--story", nargs=2, metavar=("PROJECT", "FEATURE"), help="a journal story instead of a Kionjo folder")
+    p.add_argument("--journal")
     verbs.add_parser("notes", help="the person's markers and selected clips")
+    for verb, text in (("lay", "lay out a story as a new timeline"), ("answer", "copy a timeline to work in"),
+                       ("export", "render a timeline for a platform")):
+        p = verbs.add_parser(verb, help=text)
+        p.add_argument("project")
+        p.add_argument("feature")
+        p.add_argument("--journal", help="the journal folder (default: KIONJO_JOURNAL, else ~/KionjoJournal)")
+        if verb == "export":
+            p.add_argument("--platform", required=True)
+        else:
+            p.add_argument("--idea", default="", help="a few words naming the idea, used in the timeline name")
+        if verb == "lay":
+            p.add_argument("--picks", help="a JSON list of {path, in, out, step}, in film order, in seconds")
+            p.add_argument("--landscape", action="store_true", help="1920x1080 instead of 1080x1920")
+            p.add_argument("--switch", action="store_true", help="open the story's project even if another one is open")
+        else:
+            p.add_argument("--timeline", help="timeline name (default: the current timeline)")
     args = parser.parse_args(argv)
 
     resolve = connect()
@@ -445,8 +717,19 @@ def main(argv=None):
     try:
         if args.verb == "push":
             print(json.dumps(push(resolve, args.draft, args.idea, args.switch), indent=1))
+        elif args.verb in ("lay", "answer", "export"):
+            root = kj.journal_root(args.journal)
+            if args.verb == "lay":
+                out = lay(resolve, root, args.project, args.feature, args.idea, kj.read_json(args.picks) if args.picks else None,
+                          args.landscape, args.switch)
+            elif args.verb == "answer":
+                out = answer(resolve, root, args.project, args.feature, args.timeline, args.idea)
+            else:
+                out = export(resolve, root, args.project, args.feature, args.platform, args.timeline)
+            print(json.dumps(out, indent=1, ensure_ascii=False))
         elif args.verb == "pull":
-            edit, lines, path = pull(resolve, args.kionjo, args.timeline)
+            folder = story_dir(kj.journal_root(args.journal), *args.story) if args.story else args.kionjo
+            edit, lines, path = pull(resolve, folder, args.timeline)
             print(path)
             for warning in edit["warnings"]:
                 print("warning:", warning)

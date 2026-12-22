@@ -59,12 +59,12 @@ gains three verbs that read stories through `kionjo_journal`. Buffer stays with 
 
 **Consumes:** Task 1. **Produces:** `card_path(root, project, feature) -> Path`; `load_card(root, project, feature)`;
 `save_card(root, card)`; `change_card(root, project, feature, **changes) -> card`; `check(card) -> [problem]`;
-`stories(root) -> [summary]`; `craft(root) -> [example]`; `digest(root, month) -> str`
+`stories(root) -> [summary]`; `used_references(root) -> [reference]`; `digest(root, month) -> str`
 
-- [ ] Tests: ideas keep the person's text verbatim; a fact or craft example needs an http(s) link; a craft example is
-  60 words at most and is listed with its post's numbers; `skipped` needs a reason; `ready` is
-  refused while `check` reports problems; `check` names each missing part (an idea from each side, a craft example,
-  `leaveOut` reviewed, a platform, an export per platform, a file over 100 MB); a text card needs no export; the digest
+- [ ] Tests: ideas keep the person's text verbatim; a fact or reference needs an http(s) link; references are
+  five at most, 45 words each, say whether they were seen, and are listed with their post's numbers once used; `skipped` needs a reason; `ready` is
+  refused while `check` reports problems; `check` names each missing part (an idea from each side, a picked
+  reference, `leaveOut` reviewed, a platform, an export per platform, a file over 100 MB); a text card needs no export; the digest
   lists only skipped stories with a step in that month.
 - [ ] See them fail, implement, see them pass, commit.
 
@@ -116,7 +116,7 @@ landscape=False, switch=False)`; `answer(resolve, root, project, feature, timeli
 
 - [ ] Test `LoadAll_IgnoresCardsAndPending_KeepsSession`: a journal with `cards/x.json`, `pending/y.json` and a step with
   a `session` block loads one entry, no warnings, and keeps `session` after a save.
-- [ ] Guide: a "Stories" section with the six steps of making a post together, the commands, and the Buffer rules (drafts
+- [ ] Guide: a "Stories" section with the seven steps of making a post together, the commands, and the Buffer rules (drafts
   only until the person says go).
 - [ ] Run every Python test and the Unity suite. Commit.
 

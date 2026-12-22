@@ -24,9 +24,9 @@ and the person, who is a creator too, gets better at making content with each on
 - The steps of one thing read as one story, with its pivots.
 - Either side can start a post, and either side can shape the edit. Nothing the other did is overwritten.
 - No post goes out without an idea from the person and one from the agent.
-- Every post brings the person **one craft example**: someone whose content does this well, why it works (the first
-  seconds, the edit, the layout, the pacing) and one thing to try now. It is for the creator, not the audience, and
-  short enough to read between other work.
+- Every post is made from **technique and intuition together**. The agent goes out for real references that match this
+  idea at this moment (posts, creators, tutorials, how-tos), ranks them, and says why each works and what to borrow. The
+  person picks, and gets better as a creator along the way. It is short enough to read between other work.
 - A finished story reaches each platform as a draft with its own caption and its own export; the person says go.
 - What was published, and how it did, comes back to the journal.
 
@@ -37,7 +37,7 @@ and the person, who is a creator too, gets better at making content with each on
 - Trailers do not change: the storyboard stays the master and the Cut keeps rendering them.
 - Anti-goal: the agent publishing on its own. A published post cannot be unsent.
 - Anti-goal: the agent writing the person's idea for them. Their words are stored as they gave them.
-- Anti-goal: learning that feels like homework. One example, at the moment it is used, never a reading list.
+- Anti-goal: learning that feels like homework. Five references at most, at the moment they are used.
 - Anti-goal: a hook that nags or slows normal work.
 - Anti-goal: anything studio-specific (names, accounts, projects) in this public package.
 
@@ -77,7 +77,7 @@ them are the story. A **story** is every step that shares a `project` and `featu
 | `platforms` | Where this story is going: any of the channels connected in Buffer. Not every story goes to all |
 | `qualifies` | Which post rules (6.4) it meets, each with a one-line reason |
 | `ideas` | `{ by: person or agent, when, text }`, in order. The person's text is verbatim |
-| `craft` | `{ who, url, worked, try, when }`: the craft example, 60 words at most |
+| `references` | Best first: `{ kind: example or tutorial, who, url, why, borrow, seen, when, use }`. `seen` is false when the agent only read about it; `use` marks what the person picked |
 | `facts` | `{ claim, url, checked }`: only when the post makes a claim, with the date the source was read |
 | `leaveOut` | What must not be public (prices, deal terms, other people's work), reviewed by the person |
 | `timelines` | Resolve timelines made for this story, by unique id |
@@ -97,9 +97,9 @@ The journal holds the truth. Buffer and Resolve show it or feed it.
   to the new step, so automatic steps never lose a queued capture.
 - `projects`: the list of project names and their aliases (`<journal>/projects.json`); adding one is explicit.
 - `stories`: every story with its status, step count, and which post rules (6.4) it meets.
-- `card`: adds an idea, craft example, fact, export or post to a card.
-- `craft`: the examples used so far and how each post did, so nothing is taught twice and what works for this person
-  becomes visible.
+- `card`: adds an idea, fact, export or post to a card, or marks the reference the person picked.
+- `refs`: sets a story's references, at most five and 45 words each. Alone, it lists every reference borrowed from so
+  far and how its post did, so what works for this person becomes visible.
 - `check`: says whether a story may go out (6.5).
 - `repair`: one-time clean-up of an existing journal. Broken JSON is fixed by the script. Project names and
   missing features cannot be guessed safely, so an agent proposes a mapping file and the person approves it.
@@ -143,24 +143,26 @@ It waits while it is still changing. Plumbing with nothing to look at is skipped
 The agent judges, because no field can tell a pivot from a small change. It records its verdict and reason on the
 card (`qualifies`), the tool lists them, and the two collaborators choose.
 
-The digest is a post like any other and has its own card: ideas from both sides and a craft example.
+The digest is a post like any other and has its own card: ideas from both sides and a reference.
 It is text only, so `check` does not ask it for an export.
 
 ### 6.5 Making a post together
 
 1. **Spark.** Either side adds the first idea.
-2. **Answer.** The other adds to it, changes it or argues with it. The agent looks for creators and
-   posts close to this idea, watches or reads what it can, and brings back **one** craft example with its link. It says
-   what it saw itself and what it only read about, and says so when an idea is weak.
-3. **Cut.** Either side lays out the first timeline. When it is the agent, the cut is complete, not a pile of
+2. **Look.** The agent searches afresh for this idea, never from an old list: work with a similar subject, format or
+   technique, and how-tos for what the edit needs. It ranks them by how well they fit and how well they were received,
+   and says why each works and what to borrow. The person picks. Borrow the technique, never the content.
+3. **Answer.** The other adds to it, changes it or argues with it. The agent says so when an idea
+   is weak.
+4. **Cut.** Either side lays out the first timeline. When it is the agent, the cut is complete, not a pile of
    clips: the moments chosen by looking at the footage (and saved as in and out points), a hook title,
    subtitles, the brand elements and a music bed the person can swap.
-4. **Trade.** The person moves clips or leaves markers. The agent reads them, duplicates the person's timeline and
+5. **Trade.** The person moves clips or leaves markers. The agent reads them, duplicates the person's timeline and
    works in the copy, so their titles, transitions, grades and sound all carry over.
-5. **Words.** The agent drafts a caption per platform; the person puts it in their voice.
-6. **Go.** The person says publish.
+6. **Words.** The agent drafts a caption per platform; the person puts it in their voice.
+7. **Go.** The person says publish.
 
-`check` passes only when the card has an idea from each side, a craft example, a reviewed `leaveOut`, and an export under 100 MB for each platform the card lists. It cannot stop an agent that ignores it, so the
+`check` passes only when the card has an idea from each side, a reference the person picked, a reviewed `leaveOut`, and an export under 100 MB for each platform the card lists. It cannot stop an agent that ignores it, so the
 playbook makes it a required step before Buffer.
 
 ### 6.6 Resolve, from any story
@@ -188,7 +190,7 @@ of those steps are worth automating, and whether the brand kit and hook cards fr
 - Each platform gets its own **draft** post: its export, its caption, a proposed date.
 - When the person says go, the agent schedules that draft. Nothing is scheduled or shared before that.
 - Later the agent reads the sent post back and writes its link and numbers to the card. In one or two lines it tells the
-  person whether the thing they tried seems to have helped. One post proves little, and it says so.
+  person whether what they borrowed seems to have helped. One post proves little, and it says so.
 
 ### 6.8 The playbook
 
@@ -209,7 +211,7 @@ Each phase is useful alone and gets its own plan.
 
 - Two weeks after phase 1: every working session has a step, no step lacks a project, no file is broken.
 - After phase 3: one story every two weeks is published, each with an idea from both sides.
-- The person can name something they now do differently because of a craft example.
+- The person can name something they now do differently because of a reference.
 
 ## 9. Tests
 

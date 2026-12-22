@@ -135,13 +135,14 @@ class CardTests(Temp):
     def change(self, **kw):
         return kj.change_card(self.root, "My Game", "ghost", **kw)
 
-    CRAFT = ("A maker", "https://example.org/reel", "The result is on screen in the first second.", "Open on her turning.")
+    REF = {"kind": "example", "who": "A maker", "url": "https://example.org/reel", "why": "The result is on screen at once.",
+           "borrow": "Open on her turning.", "seen": True}
 
     def full(self, size=10):
         video = self.root / "out.mp4"
         with open(video, "wb") as f:
             f.truncate(size)
-        self.change(idea=("person", "Make them feel  watched."), craft=self.CRAFT, leave_out=["prices"], reviewed=True,
+        self.change(idea=("person", "Make them feel  watched."), references=[self.REF], use=1, leave_out=["prices"], reviewed=True,
                     platforms=["linkedin"])
         return self.change(idea=("agent", "Start on the back of her head."), export=("linkedin", str(video)))
 
@@ -153,7 +154,7 @@ class CardTests(Temp):
 
     def test_empty_card_names_everything(self):
         text = " ".join(kj.check(self.change(title="Ghost")))
-        for word in ("person", "agent", "craft", "leaveOut", "platform"):
+        for word in ("person", "agent", "reference", "leaveOut", "platform"):
             self.assertIn(word, text)
 
     def test_export_per_platform_and_size(self):
@@ -170,9 +171,12 @@ class CardTests(Temp):
         self.assertTrue(any("leaveOut" in p for p in kj.check(self.change(leave_out=["app figures"]))))
 
     def test_refusals(self):
-        for kw, word in ((dict(fact=("x", "a friend")), "link"), (dict(craft=("A", "a friend", "b", "c")), "link"),
-                         (dict(craft=("A", "https://a.b", "why " * 61, "c")), "under 60"),
-                         (dict(craft=("A", "https://a.b", "why", " ")), "one thing to try"), (dict(status="skipped"), "reason"),
+        for kw, word in ((dict(fact=("x", "a friend")), "link"), (dict(references=[{**self.REF, "url": "a friend"}]), "link"),
+                         (dict(references=[{**self.REF, "why": "why " * 46}]), "under 45"),
+                         (dict(references=[{**self.REF, "borrow": " "}]), "borrow"),
+                         (dict(references=[{**self.REF, "kind": "vibe"}]), "tutorial"),
+                         (dict(references=[{**self.REF, "seen": None}]), "seen"),
+                         (dict(references=[self.REF] * 6), "best 5"), (dict(use=1), "no reference 1"), (dict(status="skipped"), "reason"),
                          (dict(status="ready"), "not ready"), (dict(status="done"), "status"),
                          (dict(idea=("robot", "x")), "person"), (dict(idea=("person", "  ")), "empty")):
             with self.subTest(word), self.assertRaisesRegex(kj.JournalError, word):
@@ -187,10 +191,16 @@ class CardTests(Temp):
         card = self.change(post={"platform": "linkedin", "numbers": {"reactions": 4}})
         self.assertEqual([{"platform": "linkedin", "url": "https://example.org/p/1", "numbers": {"reactions": 4}}], card["posts"])
 
-    def test_craft_shows_how_the_post_did(self):
+    def test_new_references_keep_the_picked_ones(self):
+        two = [self.REF, {**self.REF, "who": "B", "url": "https://example.org/b", "kind": "tutorial"}]
+        self.change(references=two, use=2)
+        card = self.change(references=[{**self.REF, "who": "C", "url": "https://example.org/c"}])
+        self.assertEqual([("B", True), ("C", False)], [(r["who"], r["use"]) for r in card["references"]])
+
+    def test_references_show_how_the_post_did(self):
         self.full()
         self.change(post={"platform": "linkedin", "url": "https://example.org/p/1", "numbers": {"reactions": 4}})
-        c = kj.craft(self.root)[0]
+        c = kj.used_references(self.root)[0]
         self.assertEqual(("A maker", "My Game / ghost", {"linkedin": {"reactions": 4}}), (c["who"], c["story"], c["numbers"]))
 
     def test_step_makes_card_and_stories_list_it(self):

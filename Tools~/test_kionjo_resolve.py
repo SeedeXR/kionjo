@@ -9,8 +9,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kionjo_journal as kj  # noqa: E402
 import kionjo_resolve as kr  # noqa: E402
 
 _uids = itertools.count(1)
@@ -467,6 +469,182 @@ class PushPullTests(unittest.TestCase):
             kr.push(FakeResolve(project), self.draft)
         self.assertIn("resolve-ledger.json", str(err.exception))
         self.assertEqual(0, project.GetTimelineCount())
+
+
+
+# --------------------------------------------------------------------------------------------------------- stories
+
+class StoryTimeline(FakeTimeline):
+    """Adds what stories use: settings, duplication, and the render queue's view of its length."""
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.settings = {}
+
+    def SetSetting(self, key, value):
+        self.settings[key] = value
+        return True
+
+    def GetSetting(self, key=None):
+        return self.settings.get(key) or super().GetSetting(key)
+
+    def GetEndFrame(self): return max((i.end for t in self.tracks["video"] for i in t), default=self.start)
+    def SetName(self, name): self.name = name; return True
+
+
+class StoryPool(FakeMediaPool):
+    def ImportMedia(self, paths):
+        assert all(os.path.isabs(p) for p in paths)
+        return [FakeMediaPoolItem(p, 36.0 if "eye" in p else 30.0) for p in paths]
+
+    def CreateEmptyTimeline(self, name):
+        tl = StoryTimeline(name=name, fps=30)
+        tl.tracks["video"] = [[]]
+        self.project.timelines.append(tl)
+        return tl
+
+    def AppendToTimeline(self, infos):
+        tl, items = self.project.GetCurrentTimeline(), []
+        for i in infos:
+            fps, at = i["mediaPoolItem"].fps, tl.GetEndFrame()
+            frames = i["endFrame"] - i["startFrame"]
+            item = FakeItem(at, at + round(frames / fps * 30), i["startFrame"], i["endFrame"], i["mediaPoolItem"])
+            tl.tracks["video"][0].append(item)
+            items.append(item)
+        return items
+
+
+class StoryProject(FakeProject):
+    def __init__(self, name, timelines=None, size=1000):
+        super().__init__(name, timelines)
+        self.pool, self.render, self.size, self.deleted, self.settings = StoryPool(self), {}, size, [], {}
+
+    def SetSetting(self, key, value): self.settings[key] = value; return True
+    def SetCurrentRenderFormatAndCodec(self, fmt, codec): self.render["format"] = (fmt, codec); return True
+    def SetRenderSettings(self, settings): self.render.update(settings); return True
+    def AddRenderJob(self): return "job-1"
+    def DeleteRenderJob(self, job): self.deleted.append(job); return True
+    def IsRenderingInProgress(self): return False
+
+    def StartRendering(self, jobs, interactive=False):
+        with open(Path(self.render["TargetDir"]) / (self.render["CustomName"] + ".mp4"), "wb") as f:
+            f.truncate(self.size)
+        return True
+
+    def GetRenderJobStatus(self, job): return {"JobStatus": "Complete", "CompletionPercentage": 100}
+
+
+class StoryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name).resolve()
+        self.root = self.dir / "journal"
+        for name in ("a.mp4", "eye.mp4", "still.png"):
+            (self.dir / name).write_bytes(b"x")
+        self.write("One", "2026-12-01", [{"path": str(self.dir / "a.mp4"), "inPoint": 1, "outPoint": 3}])
+        self.write("Two", "2026-12-02", [{"path": str(self.dir / "eye.mp4"), "inPoint": 10, "outPoint": 12},
+                                         {"path": str(self.dir / "gone.mp4")}, {"path": str(self.dir / "still.png"), "role": "still"}])
+        self.project = StoryProject("Ghost story")
+        self.resolve = FakeResolve(self.project)
+        kj.change_card(self.root, "My Game", "ghost", title="Ghost story")
+        self.env = mock.patch.dict(os.environ, KIONJO_LOCKS=str(self.dir / "locks"))
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def write(self, title, day, media):
+        kj.write_step(self.root, {"project": "My Game", "feature": "ghost", "title": title, "media": media}, today=day)
+
+    def lay(self, **kw):
+        return kr.lay(self.resolve, self.root, "My Game", "ghost", **kw)
+
+    def test_lay_uses_step_order_and_source_frames(self):
+        out = self.lay(idea="quiet")
+        tl = self.project.timelines[0]
+        self.assertEqual("K cut1a quiet", tl.GetName())
+        self.assertEqual([(30, 90), (360, 432)], [(i.src_start, i.src_end) for i in tl.tracks["video"][0]])
+        self.assertEqual(("1080", "1920"), (tl.settings["timelineResolutionWidth"], tl.settings["timelineResolutionHeight"]))
+        self.assertTrue(any("gone.mp4" in w for w in out["warnings"]))
+        self.assertEqual([tl.GetUniqueId()], [t["uid"] for t in kj.load_card(self.root, "My Game", "ghost")["timelines"]])
+        self.assertTrue(all(kr.parse_tag(i.markers[0]["customData"]) for i in tl.tracks["video"][0]))
+
+    def test_lay_again_is_a_new_timeline(self):
+        self.lay()
+        self.lay(landscape=True)
+        self.assertEqual(["K cut1a", "K cut1b"], [t.GetName() for t in self.project.timelines])
+        self.assertEqual("1920", self.project.timelines[1].settings["timelineResolutionWidth"])
+
+    def test_picks_replace_the_media_list(self):
+        self.lay(picks=[{"path": str(self.dir / "eye.mp4"), "in": 2, "out": 2.5}, {"path": str(self.dir / "a.mp4"), "in": 0, "out": 1}])
+        self.assertEqual([(72, 90), (0, 30)], [(i.src_start, i.src_end) for i in self.project.timelines[0].tracks["video"][0]])
+
+    def test_lay_refuses(self):
+        with self.assertRaisesRegex(kr.BridgeError, "no video"):
+            kr.lay(self.resolve, self.root, "My Game", "nothing")
+        with self.assertRaisesRegex(kr.BridgeError, "a.mp4"):
+            self.lay(picks=[{"path": str(self.dir / "a.mp4"), "in": 3, "out": 3}])
+        busy = FakeResolve(StoryProject("Client", [FakeTimeline("x")]))
+        with self.assertRaisesRegex(kr.BridgeError, "switch"):
+            kr.lay(busy, self.root, "My Game", "ghost")
+        self.assertEqual([], self.project.timelines)
+
+    def test_pull_diffs_against_what_lay_made(self):
+        self.lay()
+        folder = kr.story_dir(self.root, "My Game", "ghost")
+        self.assertEqual([], kr.pull(self.resolve, folder)[1])
+        self.project.timelines[0].tracks["video"][0][0].src_start = 45
+        self.assertTrue(kr.pull(self.resolve, folder)[1][0].startswith("trimmed: "))
+
+    def test_answer_leaves_theirs_alone(self):
+        self.lay()
+        theirs = self.project.timelines[0]
+        theirs.name = "B my cut"
+
+        def duplicate(name):
+            copy = StoryTimeline(name=name, video=[list(theirs.tracks["video"][0])])
+            self.project.timelines.append(copy)
+            return copy
+        theirs.DuplicateTimeline = duplicate
+        before = kr.fingerprint(kr.read_timeline(theirs))
+        out = kr.answer(self.resolve, self.root, "My Game", "ghost", timeline="B my cut", idea="faster")
+        self.assertEqual("K cut1a faster", out["timeline"])
+        self.assertEqual("K cut1a faster", self.project.current.GetName())
+        self.assertEqual(("B my cut", before), (theirs.GetName(), kr.fingerprint(kr.read_timeline(theirs))))
+        self.assertEqual(2, len(kj.load_card(self.root, "My Game", "ghost")["timelines"]))
+
+    def test_bit_rate_fits_the_limit(self):
+        for seconds in (5, 60, 180, 420):
+            total = (kr.bit_rate(seconds) + kr.AUDIO_KBPS) * 1000 / 8 * seconds
+            self.assertLess(total, kj.UPLOAD_LIMIT * 0.95)
+        self.assertLessEqual(kr.bit_rate(5), kr.MAX_KBPS)
+        with self.assertRaisesRegex(kr.BridgeError, "too long"):
+            kr.bit_rate(1200)
+
+    def test_export_records_the_file_and_frees_the_lock(self):
+        self.lay()
+        out = kr.export(self.resolve, self.root, "My Game", "ghost", "LinkedIn")
+        self.assertTrue(os.path.isfile(out["file"]))
+        self.assertEqual([out["file"]], kj.load_card(self.root, "My Game", "ghost")["exports"]["linkedin"])
+        self.assertEqual(["job-1"], self.project.deleted)
+        self.assertFalse((self.dir / "locks" / "heavy.lock").exists())
+        self.assertNotEqual(out["file"], kr.export(self.resolve, self.root, "My Game", "ghost", "linkedin")["file"])
+
+    def test_export_waits_for_other_heavy_work(self):
+        self.lay()
+        lock = self.dir / "locks" / "heavy.lock"
+        lock.parent.mkdir()
+        lock.write_text(json.dumps({"owner": "a render", "pid": os.getpid(), "gb": 3, "since": "2099-01-01T00:00:00+00:00"}), encoding="utf-8")
+        with self.assertRaisesRegex(kr.BridgeError, "a render"):
+            kr.export(self.resolve, self.root, "My Game", "ghost", "linkedin")
+        self.assertTrue(lock.exists())
+
+    def test_export_too_big_is_not_recorded(self):
+        self.lay()
+        self.project.size = kj.UPLOAD_LIMIT + 1
+        with self.assertRaisesRegex(kr.BridgeError, "100 MB"):
+            kr.export(self.resolve, self.root, "My Game", "ghost", "linkedin")
+        self.assertEqual({}, kj.load_card(self.root, "My Game", "ghost")["exports"])
 
 
 if __name__ == "__main__":

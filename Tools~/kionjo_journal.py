@@ -3,8 +3,9 @@
     step      write a step (JSON from a file, or - for stdin); run again in the same session, it updates that step
     projects  the known project names; --add confirms one, --alias maps other spellings to it
     stories   every story with its status; --digest YYYY-MM gathers the skipped ones for a devlog post
-    card      add an idea, craft example, fact, platform, export or post to a story's card
-    craft     the craft examples used so far, with how each post did, so nothing is taught twice
+    card      add an idea, fact, platform, export or post to a story's card, or pick a reference
+    refs      set a story's references, ranked best first (JSON, - for stdin); alone, list the ones used so far and how
+              their posts did
     check     say what is still missing before a story may go out
     pending   sessions that closed with unrecorded work; --drop removes one that is not worth a step
     repair    clean up an existing journal; shows the changes, writes them only with --apply
@@ -27,7 +28,8 @@ from pathlib import Path
 STAGES = ("idea", "prototype", "build", "complete")
 STATUSES = ("open", "making", "ready", "posted", "skipped")
 RULES = ("before-after", "pivot", "milestone")
-CRAFT_WORDS = 60
+MAX_REFERENCES = 5
+REFERENCE_WORDS = 45
 UPLOAD_LIMIT = 104857600  # Buffer takes at most 100 MB a file
 
 
@@ -237,7 +239,7 @@ def load_card(root, project, feature):
     if path.exists():
         return read_json(path)
     return {"project": resolve_project(root, project)[0], "feature": feature, "title": feature, "kind": "media", "status": "open",
-            "platforms": [], "qualifies": [], "ideas": [], "craft": [], "facts": [],
+            "platforms": [], "qualifies": [], "ideas": [], "references": [], "facts": [],
             "leaveOut": {"items": [], "reviewed": False}, "timelines": [], "exports": {}, "posts": []}
 
 
@@ -249,11 +251,29 @@ def _is_link(url):
     return bool(re.match(r"https?://\S+$", url or ""))
 
 
-def change_card(root, project, feature, title=None, kind=None, idea=None, craft=None, fact=None,
+def _reference(r):
+    """A real piece of work or a how-to, found for this story: who made it, why it works, what to borrow from it."""
+    r = {k: v.strip() if isinstance(v, str) else v for k, v in r.items()}
+    missing = [k for k in ("who", "why", "borrow") if not r.get(k)]
+    if missing:
+        raise JournalError(f"A reference needs {', '.join(missing)}.")
+    if not _is_link(r.get("url")):
+        raise JournalError(f"The reference {r['who']} needs a link the person can open.")
+    if r.get("kind") not in ("example", "tutorial"):
+        raise JournalError(f"The reference {r['who']} is of kind example (a post or a creator) or tutorial (a how-to).")
+    if not isinstance(r.get("seen"), bool):
+        raise JournalError(f"Say whether you saw {r['who']} yourself: seen true, or false when you only read about it.")
+    if len(f"{r['why']} {r['borrow']}".split()) > REFERENCE_WORDS:
+        raise JournalError(f"Keep {r['who']} under {REFERENCE_WORDS} words: it is read between other work.")
+    return {k: r[k] for k in ("kind", "who", "url", "why", "borrow", "seen")} | {"when": _today(), "use": False}
+
+
+def change_card(root, project, feature, title=None, kind=None, idea=None, references=None, use=None, fact=None,
                 qualifies=None, leave_out=None, reviewed=False, platforms=None, export=None, post=None, status=None,
                 skip_reason=None):
-    """Change a story's card and save it. Tuples: idea (person|agent, text), craft (who, url, why it
-    worked, what to try), fact (claim, url), qualifies (rule, why), export (platform, file or files). post is a dict with a platform; a second one for it adds to the first."""
+    """Change a story's card and save it. Tuples: idea (person|agent, text), fact (claim, url),
+    qualifies (rule, why), export (platform, file or files). references is a list, best first; it replaces the ones not
+    in use. use is the place (1 for the best) of a reference the person picked. post is a dict with a platform; a second one for it adds to the first."""
     card = load_card(root, project, feature)
     if title:
         card["title"] = title
@@ -268,15 +288,16 @@ def change_card(root, project, feature, title=None, kind=None, idea=None, craft=
         if not text.strip():
             raise JournalError("The idea is empty.")
         card["ideas"].append({"by": by, "when": _today(), "text": text})
-    if craft:
-        who, url, worked, to_try = (c.strip() for c in craft)
-        if not _is_link(url):
-            raise JournalError("A craft example needs a link the person can open.")
-        if not (who and worked and to_try):
-            raise JournalError("A craft example says who, why it worked and one thing to try.")
-        if len(f"{worked} {to_try}".split()) > CRAFT_WORDS:
-            raise JournalError(f"Keep a craft example under {CRAFT_WORDS} words: it is read between other work.")
-        card["craft"].append({"who": who, "url": url, "worked": worked, "try": to_try, "when": _today()})
+    if references is not None:
+        used = [r for r in card["references"] if r.get("use")]
+        new = [_reference(r) for r in references]
+        if len(new) > MAX_REFERENCES:
+            raise JournalError(f"Bring the best {MAX_REFERENCES} references at most: the person reads them between other work.")
+        card["references"] = used + [r for r in new if r["url"] not in {u["url"] for u in used}]
+    if use is not None:
+        if not 1 <= use <= len(card["references"]):
+            raise JournalError(f"There is no reference {use}; the story has {len(card['references'])}.")
+        card["references"][use - 1]["use"] = True
     if fact:
         claim, url = fact
         if not _is_link(url):
@@ -327,8 +348,8 @@ def check(card):
     for by in ("person", "agent"):
         if not any(i["by"] == by and i["text"].strip() for i in card["ideas"]):
             problems.append(f"No idea from the {by}.")
-    if not card["craft"]:
-        problems.append("No craft example for the person to learn from.")
+    if not any(r.get("use") for r in card["references"]):
+        problems.append("The person has not picked a reference to borrow from.")
     if not card["leaveOut"]["reviewed"]:
         problems.append("The person has not reviewed leaveOut (what must not be public).")
     if not card["platforms"]:
@@ -359,14 +380,15 @@ def stories(root):
     return sorted(out, key=lambda s: s["last"], reverse=True)
 
 
-def craft(root):
-    """Every craft example used, oldest first, with how the posts of its story did."""
+def used_references(root):
+    """Every reference a story borrowed from, oldest first, with how the posts of that story did."""
     out = []
     for path in sorted((Path(root) / "cards").glob("*.json")):
         card = read_json(path)
         numbers = {p["platform"]: p["numbers"] for p in card["posts"] if p.get("numbers")}
-        out += [{**c, "story": f"{card['project']} / {card['feature']}", "numbers": numbers} for c in card["craft"]]
-    return sorted(out, key=lambda c: c["when"])
+        out += [{**r, "story": f"{card['project']} / {card['feature']}", "numbers": numbers}
+                for r in card["references"] if r.get("use")]
+    return sorted(out, key=lambda r: r["when"])
 
 
 def digest(root, month):
@@ -462,12 +484,31 @@ def repair(root, mapping, apply=False):
 
 # -------------------------------------------------------------------------------------------------- command line
 
-def _step_command(root, args):
-    text = sys.stdin.buffer.read().decode("utf-8-sig") if args.file == "-" else Path(args.file).read_text(encoding="utf-8-sig")
+def _given(file):
+    text = sys.stdin.buffer.read().decode("utf-8-sig") if file == "-" else Path(file).read_text(encoding="utf-8-sig")
     try:
-        data = json.loads(text)
+        return json.loads(text)
     except ValueError as err:
-        raise JournalError(f"The step is not valid JSON ({err}). Write paths with forward slashes.") from None
+        raise JournalError(f"That is not valid JSON ({err}). Write paths with forward slashes.") from None
+
+
+def _refs_command(root, args):
+    if not args.project:
+        for r in used_references(root):
+            did = "; ".join(f"{p}: " + ", ".join(f"{k} {v}" for k, v in n.items()) for p, n in r["numbers"].items())
+            print(f"{r['when']}  {r['who']}  [{r['story']}]\n  borrowed: {r['borrow']}\n  {r['url']}\n  result: {did or 'no numbers yet'}")
+        return
+    if not args.feature:
+        raise JournalError("Name the story: its project and its feature.")
+    card = change_card(root, args.project, args.feature, references=_given(args.file)) if args.file else \
+        load_card(root, args.project, args.feature)
+    for n, r in enumerate(card["references"], 1):
+        print(f"{n}. {r['who']} ({r['kind']}{'' if r['seen'] else ', read about, not seen'}){'  [picked]' if r['use'] else ''}\n"
+              f"   why it works: {r['why']}\n   borrow: {r['borrow']}\n   {r['url']}")
+
+
+def _step_command(root, args):
+    data = _given(args.file)
     session = args.session or os.environ.get("CLAUDE_CODE_SESSION_ID")
     measured = None
     if session:
@@ -483,7 +524,7 @@ def _step_command(root, args):
 
 
 def _card_command(root, a):
-    given = dict(title=a.title, kind=a.kind, craft=a.craft, fact=a.fact, qualifies=a.qualifies,
+    given = dict(title=a.title, kind=a.kind, use=a.use, fact=a.fact, qualifies=a.qualifies,
                  leave_out=a.leave_out, reviewed=a.reviewed, platforms=a.platforms, status=a.status, skip_reason=a.skip_reason,
                  export=(a.export[0], a.export[1:]) if a.export else None,
                  post={"platform": a.post[0], "url": a.post[1]} if a.post else None)
@@ -517,8 +558,7 @@ def main(argv=None):
     p.add_argument("--kind", choices=("media", "text"))
     p.add_argument("--idea-person", help="the person's own words, exactly as they gave them")
     p.add_argument("--idea-agent")
-    p.add_argument("--craft", nargs=4, metavar=("WHO", "URL", "WORKED", "TRY"),
-                   help="someone who does this kind of post well, why it works, one thing to try")
+    p.add_argument("--use", type=int, metavar="N", help="the person picked reference N to borrow from")
     p.add_argument("--fact", nargs=2, metavar=("CLAIM", "URL"), help="a claim the post makes, and its source")
     p.add_argument("--qualifies", nargs=2, metavar=("RULE", "WHY"), help=", ".join(RULES))
     p.add_argument("--leave-out", action="append", metavar="THING")
@@ -528,7 +568,10 @@ def main(argv=None):
     p.add_argument("--post", nargs=2, metavar=("PLATFORM", "URL"))
     p.add_argument("--status", choices=STATUSES)
     p.add_argument("--skip-reason")
-    verbs.add_parser("craft", help="the craft examples used so far and how their posts did")
+    p = verbs.add_parser("refs", help="set a story's references, best first; alone, list the ones used so far")
+    p.add_argument("project", nargs="?")
+    p.add_argument("feature", nargs="?")
+    p.add_argument("file", nargs="?", help="a JSON list of {kind, who, url, why, borrow, seen}, or - for stdin")
     p = verbs.add_parser("check", help="what is missing before the story may go out")
     p.add_argument("project")
     p.add_argument("feature")
@@ -560,10 +603,8 @@ def main(argv=None):
                 print("warning:", w, file=sys.stderr)
         elif args.verb == "card":
             _card_command(root, args)
-        elif args.verb == "craft":
-            for c in craft(root):
-                did = "; ".join(f"{p}: " + ", ".join(f"{k} {v}" for k, v in n.items()) for p, n in c["numbers"].items())
-                print(f"{c['when']}  {c['who']}  [{c['story']}]\n  worked: {c['worked']}\n  try: {c['try']}\n  {c['url']}\n  result: {did or 'no numbers yet'}")
+        elif args.verb == "refs":
+            _refs_command(root, args)
         elif args.verb == "check":
             problems = check(load_card(root, args.project, args.feature))
             print("\n".join(problems) or "Ready to go out, once the person says so.")
