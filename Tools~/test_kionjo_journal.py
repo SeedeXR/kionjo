@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -320,6 +321,117 @@ class RepairTests(Temp):
         m = kj.propose(self.root)
         self.assertEqual(["2026-01-01-a"], list(m["entries"]))
         self.assertIn(["Harbor", "Harbor VR"], m["alike"])
+
+
+class SyncTests(unittest.TestCase):
+    """Two PCs, each with its own journal folder, and one private repository between them."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.dir = Path(self._tmp.name).resolve()
+        config = self.dir / "gitconfig"
+        config.write_text("[user]\n\tname = T\n\temail = t@example.com\n", encoding="utf-8")
+        self._env = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(config), "GIT_CONFIG_NOSYSTEM": "1"})
+        self._env.start()
+        self.shared = str(self.dir / "shared.git")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.shared], check=True)
+        self.one, self.two = self.dir / "one", self.dir / "two"
+
+    def tearDown(self):
+        self._env.stop()
+        self._tmp.cleanup()
+
+    def names(self, root):
+        return sorted(p.parent.name for p in root.glob("*/entry.json"))
+
+    def test_both_pcs_end_with_every_step(self):
+        kj.write_step(self.one, step(title="From one"), "s1")
+        kj.write_step(self.two, step(title="From two"), "s2")
+        kj.sync(self.one, self.shared)
+        kj.sync(self.two, self.shared)
+        kj.sync(self.one)
+        self.assertEqual(2, len(self.names(self.one)))
+        self.assertEqual(self.names(self.one), self.names(self.two))
+
+    def test_a_pc_without_a_journal_joins(self):
+        kj.write_step(self.one, step(), "s1")
+        kj.sync(self.one, self.shared)
+        kj.sync(self.two, self.shared)
+        self.assertEqual(self.names(self.one), self.names(self.two))
+
+    def test_what_belongs_to_one_pc_stays_there(self):
+        kj.write_step(self.one, step(), "s1")
+        kj.write_json(self.one / "pending" / "s9.json", {"session": "s9"})
+        kj.sync(self.one, self.shared)
+        kj.sync(self.two, self.shared)
+        self.assertFalse((self.two / "pending" / "s9.json").exists())
+        self.assertTrue((self.one / "pending" / "s9.json").exists())
+
+    def test_a_clash_keeps_both_sides_and_says_so(self):
+        folder = Path(kj.write_step(self.one, step(), "s1")[0]).name
+        kj.sync(self.one, self.shared)
+        kj.sync(self.two, self.shared)
+        for root, title in ((self.one, "One says"), (self.two, "Two says")):
+            path = root / folder / "entry.json"
+            kj.write_json(path, {**kj.read_json(path), "title": title})
+        kj.sync(self.one)
+        with self.assertRaisesRegex(kj.JournalError, "entry.json"):
+            kj.sync(self.two)
+        self.assertEqual("Two says", kj.read_json(self.two / folder / "entry.json")["title"])
+        self.assertIn("entry.json", (self.two / "pending" / "sync-problem.txt").read_text(encoding="utf-8"))
+        subprocess.run(["git", "-C", str(self.two), "pull", "-q", "--rebase", "-X", "theirs"], check=True)
+        kj.sync(self.two)
+        self.assertFalse((self.two / "pending" / "sync-problem.txt").exists(), "settled")
+
+    def test_an_interrupted_merge_is_not_saved_as_the_answer(self):
+        folder = Path(kj.write_step(self.one, step(), "s1")[0]).name
+        kj.sync(self.one, self.shared)
+        kj.sync(self.two, self.shared)
+        for root, title in ((self.one, "One says"), (self.two, "Two says")):
+            path = root / folder / "entry.json"
+            kj.write_json(path, {**kj.read_json(path), "title": title})
+        kj.sync(self.one)
+        for args in (["commit", "-qam", "x"], ["fetch", "-q"], ["merge", "-q", "origin/main"]):
+            subprocess.run(["git", "-C", str(self.two), *args], capture_output=True)
+        with self.assertRaisesRegex(kj.JournalError, "(?i)unfinished merge"):
+            kj.sync(self.two)
+        self.assertTrue((self.two / "pending" / "sync-problem.txt").exists())
+        kj.sync(self.one)
+        self.assertEqual("One says", kj.read_json(self.one / folder / "entry.json")["title"])
+
+    def test_new_projects_on_both_pcs_are_put_together(self):
+        kj.sync(self.one, self.shared)
+        kj.sync(self.two, self.shared)
+        kj.add_project(self.one, "Garden", ["The Garden"])
+        kj.add_project(self.two, "Harbor")
+        kj.add_project(self.two, "Garden", ["Garden VR"])
+        kj.sync(self.one)
+        kj.sync(self.two)
+        kj.sync(self.one)
+        for root in (self.one, self.two):
+            projects = {p["name"]: p for p in kj.read_json(root / "projects.json")["projects"]}
+            self.assertEqual({"Garden", "Harbor"}, set(projects))
+            self.assertEqual({"The Garden", "Garden VR"}, set(projects["Garden"]["aliases"]))
+
+    def test_a_new_step_is_sent_by_itself(self):
+        kj.sync(self.one, self.shared)
+        with mock.patch.object(kj.subprocess, "Popen") as started:
+            kj.sync_later(self.one)
+            kj.sync_later(self.dir / "not-shared")
+        self.assertEqual(1, started.call_count)
+        self.assertEqual("sync", started.call_args.args[0][-1])
+
+    def test_refusals(self):
+        self.one.mkdir()
+        with self.assertRaisesRegex(kj.JournalError, "not shared"):
+            kj.sync(self.one)
+        with self.assertRaises(kj.JournalError):
+            kj.sync(self.one, str(self.dir / "nowhere.git"))
+        kj.write_step(self.one, step(), "s1")
+        self.assertEqual(1, len(self.names(self.one)), "a failed share leaves the journal usable")
+        kj.sync(self.one, self.shared)
+        with self.assertRaisesRegex(kj.JournalError, "already shared"):
+            kj.sync(self.one, str(self.dir / "other.git"))
 
 
 if __name__ == "__main__":

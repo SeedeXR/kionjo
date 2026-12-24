@@ -3,8 +3,10 @@
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -113,14 +115,14 @@ class HookTests(Temp):
 
     def test_end_leaves_a_note_only_for_unrecorded_work(self):
         step = use("Bash", command="python kionjo_journal.py step x.json")
-        kh.on_end(self.event(*[EDIT] * 20, step, EDIT), self.root)
+        kh.on_closed(self.event(*[EDIT] * 20, step, EDIT), self.root)
         self.assertEqual([], list(self.root.glob("pending/*.json")))
-        kh.on_end(self.event(step, *[EDIT] * 12), self.root)
+        kh.on_closed(self.event(step, *[EDIT] * 12), self.root)
         note = kj.read_json(self.root / "pending" / "s1.json")
         self.assertEqual(("s1", 12), (note["session"], note["work"]))
 
     def test_start_tells_this_folder_only_and_forgets_lost_transcripts(self):
-        kh.on_end(self.event(*[EDIT] * 12), self.root)
+        kh.on_closed(self.event(*[EDIT] * 12), self.root)
         there = {"session_id": "s2", "cwd": str(self.dir / "other")}
         self.assertIsNone(kh.on_start(there, self.root))
         out = kh.on_start({"session_id": "s2", "cwd": str(self.dir)}, self.root)
@@ -131,11 +133,11 @@ class HookTests(Temp):
         self.assertEqual([], list(self.root.glob("pending/*.json")))
 
     def test_the_note_belongs_to_the_folder_the_session_began_in(self):
-        kh.on_end(self.event({**EDIT, "cwd": "D:/game"}, *[{**EDIT, "cwd": "D:/game/sub"}] * 30, cwd="D:/game/sub"), self.root)
+        kh.on_closed(self.event({**EDIT, "cwd": "D:/game"}, *[{**EDIT, "cwd": "D:/game/sub"}] * 30, cwd="D:/game/sub"), self.root)
         self.assertIsNotNone(kh.on_start({"cwd": "D:/game"}, self.root))
 
     def test_a_step_clears_the_note(self):
-        kh.on_end(self.event(*[EDIT] * 12), self.root)
+        kh.on_closed(self.event(*[EDIT] * 12), self.root)
         f = self.dir / "step.json"
         f.write_text(json.dumps({"project": "P", "feature": "f", "title": "T"}), encoding="utf-8")
         with mock.patch("sys.stdout", io.StringIO()):
@@ -152,6 +154,24 @@ class HookTests(Temp):
 
 
 class InstallTests(Temp):
+    def test_a_sync_clash_is_told_at_the_start(self):
+        note = self.root / "pending" / "sync-problem.txt"
+        note.parent.mkdir(parents=True)
+        note.write_text("Changed on both PCs: a/entry.json", encoding="utf-8")
+        told = kh.on_start({"session_id": "s2", "cwd": str(self.dir)}, self.root)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("a/entry.json", told)
+
+    def test_closing_returns_at_once_and_the_note_follows(self):
+        event = self.event(*[EDIT] * 12)
+        run = subprocess.run([sys.executable, "-I", kh.__file__, "end"], input=json.dumps(event).encode(), capture_output=True,
+                             env={**os.environ, "KIONJO_JOURNAL": str(self.root)}, timeout=20)
+        self.assertEqual((0, b""), (run.returncode, run.stdout))
+        for _ in range(100):
+            if (self.root / "pending" / "s1.json").exists():
+                break
+            time.sleep(0.1)
+        self.assertEqual(12, kj.read_json(self.root / "pending" / "s1.json")["work"])
+
     def test_install_keeps_other_hooks_and_is_repeatable(self):
         settings = self.dir / "settings.json"
         theirs = {"model": "x", "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "node mine.js"}]}]}}

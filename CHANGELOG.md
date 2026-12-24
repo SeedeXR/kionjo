@@ -7,6 +7,11 @@ All notable changes to Kionjo are documented here. The format follows
 
 ### Added
 
+- Kionjo for Claude Code: this repository is now also a plugin (`/plugin install kionjo --marketplace SeedeXR/kionjo`) with
+  the journal prompts, `/kionjo:setup` (checks the computer, connects what is missing) and `/kionjo:stories`.
+- `kionjo_journal.py sync`: one journal on several computers, through a private git repository of your own. It syncs by
+  itself when a session opens or closes and after each step. Changes to the same step on two computers are never merged
+  line by line: both are kept, and the next session is told.
 - Stories (`Tools~/kionjo_journal.py`): journal steps from any tool, one card per story with ideas from both sides,
   ranked references to borrow from, facts with sources, what to leave out, exports and results; `check` says what a post
   still misses, `repair` cleans an old journal after a backup.

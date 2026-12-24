@@ -9,6 +9,7 @@
     check     say what is still missing before a story may go out
     pending   sessions that closed with unrecorded work; --drop removes one that is not worth a step
     repair    clean up an existing journal; shows the changes, writes them only with --apply
+    sync      bring this journal and its private git repository together; --share <url> starts sharing, on each PC once
 
 A step is <journal>/<yyyy-MM-dd>-<slug>/entry.json, the file Kionjo reads in Unity. A story is every step with the same
 project and feature, plus one card in <journal>/cards/. Stdlib only; runs under `python -I`.
@@ -24,6 +25,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 import uuid
@@ -625,6 +627,116 @@ def _repair(root, mapping, apply):
 
 # -------------------------------------------------------------------------------------------------- command line
 
+# --------------------------------------------------------------------------------------------------------- sync
+
+STAYS_HERE = ".lock\n*.partial\npending/\n"  # the lock, half written files, and notes about sessions that ran on this PC
+NOT_SHARED = "This journal is not shared. Make a private repository, then: sync --share <its url>"
+QUIET = {"creationflags": 0x08000000} if os.name == "nt" else {}  # no console window from a background run
+
+
+def _git(root, *args, ok=(0,)):
+    try:
+        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=120, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, **QUIET)
+    except FileNotFoundError:
+        raise JournalError("Sharing the journal needs git, which is not installed here.") from None
+    except subprocess.TimeoutExpired:
+        raise JournalError(f"git {args[0]} took too long; the journal here is as it was.") from None
+    if done.returncode not in ok:
+        raise JournalError(f"git {args[0]} failed: {(done.stderr or done.stdout).strip()}")
+    return done
+
+
+def _join(root, name):
+    """Put a file both PCs changed together where nothing can be lost: the project list, or a card one side left empty."""
+    ours, theirs = (_git(root, "show", f":{side}:{name}", ok=(0, 128)).stdout for side in (2, 3))
+    if not ours or not theirs or not (name == "projects.json" or re.fullmatch(r"cards/[^/]+\.json", name)):
+        return False
+    ours, theirs = json.loads(ours), json.loads(theirs)
+    if name != "projects.json":
+        if not _is_blank(ours) and not _is_blank(theirs):
+            return False
+        both = theirs if _is_blank(ours) else ours
+    else:
+        known = {key(p["name"]): p for p in ours["projects"]}
+        for p in theirs["projects"]:
+            mine = known.setdefault(key(p["name"]), p)
+            mine["aliases"] = list(dict.fromkeys((mine.get("aliases") or []) + (p.get("aliases") or [])))
+            mine["confirmed"] = bool(mine.get("confirmed") or p.get("confirmed"))
+        both = {**ours, "projects": list(known.values())}
+    write_json(root / name, both)
+    _git(root, "add", name)
+    return True
+
+
+def _problem(root, text):
+    """The error to raise, also left as a note: a background sync has nobody to tell."""
+    (root / "pending").mkdir(exist_ok=True)
+    (root / "pending" / "sync-problem.txt").write_text(text + "\n", encoding="utf-8")
+    return JournalError(text)
+
+
+def sync(root, share=None):
+    """Save this journal, take in what the other PC sent, and send the result. A clash is left for a person or an agent:
+    the merge is undone, both sides are kept, and pending/sync-problem.txt says which files."""
+    root = Path(root)
+    if not share and not (root / ".git").exists():
+        raise JournalError(NOT_SHARED)
+    if not (root / ".git").exists():
+        root.mkdir(parents=True, exist_ok=True)
+        _git(root, "init", "-q", "-b", "main")
+    known = _git(root, "config", "--get", "remote.origin.url", ok=(0, 1)).stdout.strip()
+    if not known and not share:
+        raise JournalError(NOT_SHARED)
+    if known and share and share != known:
+        raise JournalError(f"This journal is already shared with {known}; change that with git, on purpose.")
+    if not known:
+        _git(root, "remote", "add", "origin", share)
+        try:
+            _git(root, "fetch", "-q", "origin")
+        except JournalError:
+            _git(root, "remote", "remove", "origin")
+            raise
+    info = root / ".git" / "info"
+    info.mkdir(exist_ok=True)
+    (info / "exclude").write_text(STAYS_HERE, encoding="utf-8", newline="\n")
+    # Bytes as they are, and never a line by line merge: two halves of two JSON files are not a JSON file.
+    (info / "attributes").write_text("* -text -merge\n", encoding="utf-8", newline="\n")
+
+    for attempt in range(3):  # the other PC may send something between our fetch and our push
+        _git(root, "fetch", "-q", "origin")
+        with locked(root):
+            if (root / ".git" / "MERGE_HEAD").exists():  # saving now would keep this side only, without a word
+                raise _problem(root, "An unfinished merge is in the way. Finish it with git commit, or undo it with git merge --abort.")
+            _git(root, "add", "-A")
+            born = _git(root, "rev-parse", "-q", "--verify", "HEAD", ok=(0, 1)).returncode == 0
+            if not born or _git(root, "diff", "--cached", "--quiet", ok=(0, 1)).returncode:
+                _git(root, "commit", "-q", "--allow-empty", "-m", "Journal")
+            if _git(root, "rev-parse", "-q", "--verify", "origin/main", ok=(0, 1)).returncode == 0:
+                merge = _git(root, "merge", "-q", "--allow-unrelated-histories", "-m", "Journal from both PCs", "origin/main", ok=(0, 1))
+                both = _git(root, "-c", "core.quotePath=false", "diff", "--name-only", "--diff-filter=U").stdout.splitlines()
+                if merge.returncode and not both:
+                    raise JournalError(f"git merge failed: {(merge.stderr or merge.stdout).strip()}")
+                clash = [name for name in both if not _join(root, name)]
+                if both and not clash:
+                    _git(root, "commit", "-q", "--no-edit")
+                if clash:
+                    _git(root, "merge", "--abort")
+                    raise _problem(root, "Changed on both PCs, so not put together; this PC keeps its own version: " + ", ".join(clash))
+        sent = _git(root, "push", "-q", "-u", "origin", "HEAD:main", ok=(0, 1))
+        if sent.returncode == 0:
+            return (root / "pending" / "sync-problem.txt").unlink(missing_ok=True)
+    raise JournalError(f"git push failed: {sent.stderr.strip()}")
+
+
+def sync_later(root):
+    """Sync a shared journal without waiting for it. What goes wrong shows at the next sync by hand, or as a note."""
+    if (Path(root) / ".git").exists():
+        subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "--journal", str(root), "sync"], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, cwd=str(root),
+                         env={**os.environ, "GCM_INTERACTIVE": "never"}, **QUIET)
+
+
 def _given(file):
     text = sys.stdin.buffer.read().decode("utf-8-sig") if file == "-" else Path(file).read_text(encoding="utf-8-sig")
     try:
@@ -659,6 +771,7 @@ def _step_command(root, args):
     folder, warnings = write_step(root, data, session, measured)
     if session:
         (root / "pending" / f"{slug(session)}.json").unlink(missing_ok=True)
+    sync_later(root)
     print(folder)
     for w in warnings:
         print("warning:", w)
@@ -736,6 +849,8 @@ def main(argv=None):
     p.add_argument("--propose", action="store_true", help="print a mapping file to fill in")
     p.add_argument("--mapping", help="the filled in mapping file")
     p.add_argument("--apply", action="store_true", help="write the changes, after a backup")
+    p = verbs.add_parser("sync", help="bring this journal and its private git repository together")
+    p.add_argument("--share", metavar="URL", help="start sharing with this private repository, or join it")
     args = parser.parse_args(argv)
     root = journal_root(args.journal)
     try:
@@ -769,6 +884,9 @@ def main(argv=None):
                 (root / "pending" / f"{slug(args.drop)}.json").unlink(missing_ok=True)
             for path in sorted((root / "pending").glob("*.json")):
                 print(json.dumps(read_json(path), ensure_ascii=False))
+        elif args.verb == "sync":
+            sync(root, args.share)
+            print(f"In step with the other PCs: {len(steps(root)[0])} steps here.")
         elif args.verb == "repair":
             if args.propose:
                 print(json.dumps(propose(root), indent=2, ensure_ascii=False))

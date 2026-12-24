@@ -1,0 +1,8 @@
+{
+  "description": "Kionjo journal: asks once per session for a step after real work, and keeps a note when a session closes without one.",
+  "hooks": {
+    "Stop": [{ "hooks": [{ "type": "command", "command": "python -I \"${CLAUDE_PLUGIN_ROOT}/Tools~/kionjo_hooks.py\" stop; exit 0", "timeout": 30 }] }],
+    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "python -I \"${CLAUDE_PLUGIN_ROOT}/Tools~/kionjo_hooks.py\" end; exit 0", "timeout": 30 }] }],
+    "SessionStart": [{ "matcher": "startup|resume|clear", "hooks": [{ "type": "command", "command": "python -I \"${CLAUDE_PLUGIN_ROOT}/Tools~/kionjo_hooks.py\" start; exit 0", "timeout": 30 }] }]
+  }
+}

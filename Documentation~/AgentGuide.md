@@ -306,6 +306,8 @@ python -I "<kionjo package>/Tools~/kionjo_journal.py" <verb>     (--journal <fol
   pending                                    sessions that ended without a step
   repair --propose > map.json                a mapping to fill in; then repair --mapping map.json, and --apply once the
                                              person has read what it would change
+  sync [--share URL]                         keep one journal on several computers through a private git repository; --share
+                                             once on each, then it syncs by itself
 python -I "<kionjo package>/Tools~/kionjo_resolve.py" <verb>
   lay <project> <feature> [--picks picks.json] [--idea "..."] [--landscape] [--fill] [--hook "opening words"]
   answer <project> <feature> [--timeline NAME] [--idea "..."]
@@ -339,5 +341,8 @@ Measured on Resolve 21.1.2: `AppendToTimeline` takes an exclusive `endFrame`; `S
 `VideoQuality`, so `export` uses the automatic quality and shrinks with ffmpeg only when the file is too big; a clip's
 `Tilt` is scaled by how the clip fits the frame (a 16:9 clip in a 1080x1920 timeline moves 0.32 px per unit).
 
-Capture without being asked: `python -I "<kionjo package>/Tools~/kionjo_hooks.py" install` shows the Claude Code hooks it
+A sync clash (the same step or card changed on two computers) changes nothing here: `pending/sync-problem.txt` names the
+files. Merge `origin/main` with git, keep what both sides added, commit, and run `sync` again.
+
+Capture without being asked: the Claude Code plugin brings the hooks (see the README). Without it, `python -I "<kionjo package>/Tools~/kionjo_hooks.py" install` shows the Claude Code hooks it
 would add, and `--apply` adds them after backing up the settings. Ask the person first.

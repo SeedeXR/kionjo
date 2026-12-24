@@ -37,6 +37,23 @@ Requirements:
 
 No dependency on Meta XR, OpenXR, XRI, Cinemachine, Timeline or the Recorder package.
 
+### For Claude Code (optional, works without Unity)
+
+Kionjo can also keep a journal of what you make in any tool, and turn the good parts into posts with you. In Claude Code:
+
+```
+/plugin install kionjo --marketplace SeedeXR/kionjo
+```
+
+Start a new session and type `/kionjo:setup`. It checks what is ready (Python is all it needs; ffmpeg, DaVinci Resolve
+Studio and Buffer each add something) and connects the rest only when you say yes. Then work as usual. After real work
+Claude writes a short journal step, and `/kionjo:stories` makes a post from it with you: references, the edit, the words,
+drafts. Nothing is ever published without your go.
+
+Your journal stays on your computer, in `KionjoJournal` in your user folder, unless you share it between your own
+computers through a private git repository. To update: `/plugin marketplace update kionjo`, then `/plugin update
+kionjo@kionjo`. To remove: `/plugin uninstall kionjo@kionjo`; the journal stays.
+
 ## Quick start
 
 Import the **Quick Start** sample (Package Manager > Kionjo > Samples) and run Tools > Kionjo >

@@ -223,3 +223,16 @@ Each phase is useful alone and gets its own plan.
 ## 10. Left to the builder
 
 File layout, function names, exact messages, and the wording of the hook's request.
+
+## Addendum, 2026-12-24: one install for anyone, one journal on several computers
+
+- **The repository is the plugin.** `.claude-plugin/` at the root, with paths into `Tools~`, so the guide and the recipes
+  come along. A plugin inside `Tools~` would have left them behind or needed copies. There is no `version` in
+  `plugin.json`: every commit is an update, and nothing has to be kept in step with `package.json`.
+- **Buffer is connected by setup, not bundled.** A bundled server takes the place of a connector the person already has
+  and asks them to sign in again.
+- **Closing hooks return at once.** Claude Code gives a plugin's closing hooks about a second and a half, so `end` hands
+  its event to a separate process.
+- **Sync is git.** History, privacy and sign in are already solved there. Notes about sessions (`pending/`) stay on the
+  computer they ran on. Files are never merged line by line; only the project list, and a card one side left empty, are
+  put together without asking.

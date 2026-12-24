@@ -1,0 +1,13 @@
+{
+  "name": "kionjo",
+  "description": "Kionjo for Claude Code: a journal of your work, and posts made from it together.",
+  "owner": { "name": "SeedeXR", "url": "https://seedexr.com/" },
+  "plugins": [
+    {
+      "name": "kionjo",
+      "description": "Keeps a journal of what you make in any tool, and turns the good parts into posts with you: references, DaVinci Resolve edits, words, drafts.",
+      "source": "./",
+      "category": "productivity"
+    }
+  ]
+}

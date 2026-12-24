@@ -1,0 +1,11 @@
+{
+  "name": "kionjo",
+  "description": "Keeps a journal of what you make in any tool, and turns the good parts into posts with you: references, DaVinci Resolve edits, words, drafts.",
+  "author": { "name": "SeedeXR", "url": "https://seedexr.com/" },
+  "homepage": "https://seedexr.github.io/kionjo-docs/",
+  "repository": "https://github.com/SeedeXR/kionjo",
+  "license": "MIT",
+  "keywords": ["journal", "devlog", "video", "davinci-resolve", "social", "trailer"],
+  "skills": "./Tools~/skills/",
+  "hooks": "./Tools~/hooks.json"
+}

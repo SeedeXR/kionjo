@@ -1,8 +1,9 @@
 """Kionjo hooks for Claude Code: a session that did real work leaves a journal step without being asked.
 
     stop      after a reply: ask the agent, once per session, to write a step when real work is unrecorded
-    end       as a session closes: leave a note in <journal>/pending/ when real work is still unrecorded
-    start     as a session opens: tell the agent about the notes left in this folder
+    end       as a session closes: hand the event to `closed` and return at once, since Claude Code hardly waits here
+    closed    leave a note in <journal>/pending/ when real work is still unrecorded, and sync a shared journal
+    start     as a session opens: tell the agent about the notes left in this folder, and sync a shared journal
     install   show the settings these need; write them only with --apply, after a backup
 
 Real work counts actions that change something, from the session's own transcript. The transcript's format is not
@@ -16,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -157,6 +159,14 @@ def on_stop(event, root):
 
 
 def on_end(event, root):
+    """A long transcript takes longer to read than a plugin's closing hook may run, so another process does it."""
+    child = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "closed"], stdin=subprocess.PIPE,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, **kj.QUIET)
+    child.stdin.write(json.dumps(event).encode())
+    child.stdin.close()
+
+
+def on_closed(event, root):
     pending = Path(root) / "pending"
     name = kj.slug(event["session_id"])
     (pending / f"{name}.asked").unlink(missing_ok=True)
@@ -165,6 +175,7 @@ def on_end(event, root):
         kj.write_json(pending / f"{name}.json", {
             "session": event["session_id"], "cwd": work["cwd"] or event.get("cwd") or "", "transcript": event["transcript_path"],
             "closed": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "work": work["sinceStep"]})
+    kj.sync_later(root)
 
 
 def _same_folder(a, b):
@@ -172,18 +183,24 @@ def _same_folder(a, b):
 
 
 def on_start(event, root):
-    here = []
+    kj.sync_later(root)
+    here, problem = [], Path(root) / "pending" / "sync-problem.txt"
+    clash = f"Kionjo journal: the two PCs could not be put together. {problem.read_text(encoding='utf-8').strip()} " \
+            f"Tell the person, settle it with git in {Path(root).as_posix()}, keeping what both sides added, then run: " \
+            f"{_tool()} sync\n" if problem.exists() else ""
     for path in sorted((Path(root) / "pending").glob("*.json")):
         note = kj.read_json(path)
         if not os.path.isfile(note["transcript"]):
             path.unlink()  # Claude Code has cleaned the transcript away: nothing left to write the step from
         elif _same_folder(note["cwd"], event.get("cwd")):
             here.append(note)
-    if not here:
+    if not here and not clash:
         return None
+    if not here:
+        return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": clash}}
     listed = "\n".join(f"- session {n['session']}, closed {n['closed'][:16]}, about {n['work']} changes: {n['transcript']}"
                        for n in here[-5:])
-    return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext":
+    return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": clash +
             f"Kionjo journal: {len(here)} earlier session(s) in this folder closed with unrecorded work.\n{listed}\n"
             "When the person's own request leaves room, write or update a step for each from its transcript (search it, do not "
             f"read it whole):\n{_tool()} step - --session <that session's id>\n"
@@ -222,7 +239,7 @@ def install(settings_path, apply=False):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="kionjo_hooks", description=__doc__.split("\n\n")[0])
     verbs = parser.add_subparsers(dest="verb", required=True)
-    for verb in ("stop", "end", "start"):
+    for verb in ("stop", "end", "closed", "start"):
         verbs.add_parser(verb, help="run by Claude Code, with the event as JSON on stdin")
     p = verbs.add_parser("install", help="show the settings; --apply writes them")
     p.add_argument("--settings", default=str(Path.home() / ".claude" / "settings.json"))
@@ -239,7 +256,7 @@ def main(argv=None):
         return 0
     try:
         event = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
-        out = {"stop": on_stop, "end": on_end, "start": on_start}[args.verb](event, kj.journal_root())
+        out = {"stop": on_stop, "end": on_end, "closed": on_closed, "start": on_start}[args.verb](event, kj.journal_root())
         if out:
             print(json.dumps(out))
     except Exception:  # noqa: BLE001  a journal must never get in the way of the work
