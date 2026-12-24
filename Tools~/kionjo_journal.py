@@ -866,7 +866,10 @@ def main(argv=None):
             if args.digest:
                 print(digest(root, args.digest), end="")
             else:
-                for s in stories(root):
+                found = stories(root)
+                if not found:
+                    print(f"No stories yet in {root}. The first step written there starts one.")
+                for s in found:
                     rules = ", ".join(q["rule"] for q in s["qualifies"]) or "not judged"
                     print(f"{s['last']}  {s['status']:8} {s['steps']:3} steps  {s['project']} / {s['feature']}  [{rules}]")
             for w in steps(root)[1]:

@@ -15,12 +15,13 @@ required. Install or connect something only after the person says yes to it.
 3. **ffmpeg**: `ffmpeg -version`. Needed to export a post.
 4. **DaVinci Resolve**: needed only to edit posts there. The scripts need Resolve **Studio** (the free version does not
    let them in) and are tested on 21.1.2. Say which version is installed, and do not start it to find out.
+   Its files do not tell Studio from free: ask the person, who sees "DaVinci Resolve Studio" in its About window.
 5. **Buffer**: needed only to save drafts and ideas. If you already have Buffer tools, it is connected. If not, and they
    want it: `claude mcp add --transport http --scope user buffer https://mcp.buffer.com/mcp`, then in a new session they run
    `/mcp`, choose buffer and sign in to their own account. Never ask for a password or a key.
 6. **More than one computer?** Offer to share the journal through a private git repository of theirs:
-   `python -I "${CLAUDE_PLUGIN_ROOT}/Tools~/kionjo_journal.py" sync --share <url>`, once on each computer. After that it
-   syncs by itself. The repository must be private: a journal holds unfinished work. Media files stay where they are.
+   `python -I "${CLAUDE_PLUGIN_ROOT}/Tools~/kionjo_journal.py" sync --share <url>`, once on each computer. Say before
+   they agree that from then on it commits and pushes there by itself, when a session opens or closes and after each step. The repository must be private: a journal holds unfinished work. Media files stay where they are.
 
 If `~/.claude/settings.json` already runs `kionjo_hooks.py` from another folder, the prompts would come twice. Show the
 person those lines and offer to take them out.

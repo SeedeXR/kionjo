@@ -323,6 +323,14 @@ class RepairTests(Temp):
         self.assertIn(["Harbor", "Harbor VR"], m["alike"])
 
 
+class EmptyJournalTests(Temp):
+    def test_an_empty_journal_says_so(self):
+        run = subprocess.run([sys.executable, "-I", kj.__file__, "--journal", str(self.root / "new"), "stories"],
+                             capture_output=True, text=True)
+        self.assertEqual(0, run.returncode)
+        self.assertIn("No stories yet", run.stdout)
+
+
 class SyncTests(unittest.TestCase):
     """Two PCs, each with its own journal folder, and one private repository between them."""
 
